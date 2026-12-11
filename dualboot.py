@@ -11,21 +11,36 @@ Nothing on the stock OS is modified: a normal reboot always returns to stock iOS
   ./dualboot.py install          first-time setup (only when no DataB exists yet, or to repair)
   ./dualboot.py remove           delete DataB and our Preboot files (back to a single stock OS)
   ./dualboot.py provision        (re)apply all userland fixes over SSH while 2nd Data is running
-  ./dualboot.py status | doctor  show workspace / check the Mac
+  ./dualboot.py status | doctor  show workspace / check this computer
   ./dualboot.py versions | select | precheck | profile
                                  pick the iOS build installed on the phone; profiles are generated per build
   ./dualboot.py os2 install|boot|provision|remove|status
                                  DEVELOPING FEATURE (not device-tested): a 2nd iOS 27.x on its own volumes
                                  (OS2System + OS2Data), installed from 2nd Data and booted from pwned DFU
 """
-import argparse, glob, json, os, shutil, subprocess, sys, time
+import argparse, glob, json, os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, 'lib'))
 from common import (serial_source, parse_ticket, SerialFileTail,
-                    say, warn, die, run, ask, host_check, irec_query, wait_dfu, board_of, list_profiles,
-                    find_profile, Workspace, SSH, SSH_PORT, device_udid, WORKROOT, LIB, PAYLOAD, BOARD_PRODUCTS,
-                    BOARD_HELP)
+                    say, warn, die, run, ask, host_check, irec_query, wait_dfu, board_of,
+                    list_profiles, find_profile, Workspace, SSH, SSH_PORT, device_udid, usbmux_info, pair_device,
+                    IS_WINDOWS, IS_MACOS, WORKROOT, LIB, PAYLOAD, BOARD_PRODUCTS, BOARD_HELP)
+from apfs import reader as apfs, stage as apfs_stage
+
+def check_windows_dfu():
+    if not IS_WINDOWS:
+        return
+    bad = host_check(need_ipsw=False)
+    if bad:
+        die("boot needs these Windows tools - run setup.cmd:\n      " + "\n      ".join(bad))
+
+def setup_hint():
+    """The setup script of this host (setup.cmd on Windows, setup.sh elsewhere)."""
+    return './setup.cmd' if IS_WINDOWS else './setup.sh'
+
+def host_tools_message(bad):
+    return f"this computer is missing tools - run {setup_hint()} first:\n      " + "\n      ".join(bad)
 
 # ------------------------------------------------------------------------------------------- workspaces
 def workspaces_for(ecid):
@@ -58,22 +73,33 @@ def current_device(allow_ibec=True):
 
 # ------------------------------------------------------------------------------------------- boot
 def cmd_boot(a):
+    check_windows_dfu()
     q, resume = current_device()
     ws = installed_ws(q)
     if not ws:
+        if IS_WINDOWS:
+            die(f"2nd Data is not installed for this iPhone (no workspace in {WORKROOT}).\n"
+                "    Run the install here (dualboot.cmd -> Install). It builds the APFS images and the patched daemons\n"
+                "    natively; the stock rootfs is extracted from the IPSW.")
         die("2nd Data is not installed for this iPhone (no workspace in ~/dualboot-work).\n"
             "    -> run: ./dualboot.py install")
     say(f"iPhone ECID {q['ECID']}  board {ws.profile['board']}  iOS {ws.profile['version']} ({ws.profile['build']})")
     sel = load_selected()
     if sel.get('board') == ws.profile['board'] and sel.get('build') and sel['build'] != ws.profile['build']:
+        if IS_WINDOWS:
+            hint = ("use Start (dualboot.cmd), it updates 2nd Data and keeps DataB. If the selection is wrong: "
+                    "dualboot.cmd -> Select iOS version.")
+        else:
+            hint = ("use Start (./boot.sh), it updates 2nd Data and keeps DataB. If the selection is wrong: "
+                    "More -> Select iOS version.")
         die(f"the iPhone was last seen running iOS {sel.get('version', '')} ({sel['build']}), 2nd Data is built for "
-            f"{ws.profile['build']} - not booting a mismatched kernel/System. If stock iOS was updated: use Start "
-            "(./boot.sh), it updates 2nd Data and keeps DataB. If the selection is wrong: More -> Select iOS version.")
+            f"{ws.profile['build']} - not booting a mismatched kernel/System. If stock iOS was updated: {hint}")
     say("Boot 2nd Data ..." + (" (iBEC already running - continuing from the firmware stage)" if resume else ""))
     args = ['--osbjb'] + (['--resume'] if resume else [])
     r = run(sys.executable, os.path.join(LIB, 'boot_chain.py'), *args, env=ws.env(), check=False)
     if r.returncode:
-        die("sending the boot chain failed - put the phone back into pwned DFU and run ./boot.sh again")
+        retry = 'boot.cmd' if IS_WINDOWS else './boot.sh'
+        die(f"sending the boot chain failed - put the phone back into pwned DFU and run {retry} again")
     ws.state['last_boot'] = time.strftime('%Y-%m-%d %H:%M:%S'); ws.save()
     if a.no_wait:
         say("Chain sent. 2nd Data is booting."); return
@@ -86,7 +112,8 @@ def cmd_boot(a):
     ssh = SSH(ws, udid) if udid else None
     if ssh and ssh.wait(timeout=300):
         say("2nd Data is up. Jailbreak ready (SSH: ./dualboot.py ssh).")
-        say("A normal reboot returns to stock iOS. To boot 2nd Data again: pwned DFU -> ./boot.sh")
+        retry = 'boot.cmd' if IS_WINDOWS else './boot.sh'
+        say(f"A normal reboot returns to stock iOS. To boot 2nd Data again: pwned DFU -> {retry}")
     else:
         warn("no SSH after 5 minutes - check the screen (verbose boot) or the UART log")
 
@@ -111,12 +138,17 @@ def cmd_doctor(a):
     bad = host_check()
     if bad:
         warn("missing:"); [print("     -", b) for b in bad]; sys.exit(1)
-    say("Mac OK: all tools present (irecovery, iproxy, ldid, ipsw, pyimg4, pyusb, usbliter8ctl)")
+    if IS_WINDOWS:
+        say("Windows OK: pymobiledevice3 (IRecv/usbmux), OpenSSH, ipsw, pyimg4, pyusb, pyserial, usbliter8ctl")
+        say("boot/ssh/provision/status/precheck/profile/install/rebuild/remove work here; patched daemons are "
+            "re-signed natively from the stock rootfs")
+    else:
+        say("Mac OK: all tools present (irecovery, iproxy, ipsw, pyimg4, pyusb, usbliter8ctl)")
 
 def cmd_ssh(a):
     q = irec_query()
     ecid = a.ecid or (q or {}).get('ECID')
-    cands = [Workspace(d.split('/')[-1].split('-')[0], find_profile(s.get('board'), s.get('build')))
+    cands = [Workspace(os.path.basename(d).split('-')[0], find_profile(s.get('board'), s.get('build')))
              for d, s in (workspaces_for(ecid) if ecid else []) if s.get('installed')]
     if not cands:
         # phone is booted (not in irecovery): take the only installed workspace
@@ -128,9 +160,13 @@ def cmd_ssh(a):
     ws = cands[-1]
     udid = device_udid(ws.ecid) or die("no iPhone on USB (is 2nd Data booted?)")
     ssh = SSH(ws, udid); ssh._iproxy()
-    os.execvp('ssh', ['ssh', *ssh._base(), '-p', str(SSH_PORT), 'root@localhost', *a.remote])
+    exe = shutil.which('ssh') or die("OpenSSH client not found (Windows: Settings > Apps > Optional features > "
+                                     "OpenSSH Client)")
+    os.execv(exe, [exe, *ssh._base(), '-p', str(SSH_PORT), 'root@localhost', *a.remote])
 
 def build_osb(ws):
+    if any(not os.path.exists(ws.p('build/daemons', n)) for n in DAEMON_FILES):
+        ensure_daemons(ws)          # a failed preflight must not leave mk_osbjb with missing daemons
     ws.py('mk_osb.py', capture=True)
     r = ws.py('mk_osbjb.py', capture=True)
     for l in r.stdout.strip().splitlines()[-4:]:
@@ -235,11 +271,17 @@ def public_builds(product):
 
 def detect_installed():
     """(product type, version, build) of a phone booted into iOS and connected over USB, else None."""
-    vals = []
-    for k in ('ProductType', 'ProductVersion', 'BuildVersion'):
-        r = run('ideviceinfo', '-k', k, check=False, capture=True)
-        vals.append(r.stdout.strip() if r.returncode == 0 else '')
-    return tuple(vals) if all(vals) else None
+    if not IS_WINDOWS and shutil.which('ideviceinfo'):
+        vals = []
+        for k in ('ProductType', 'ProductVersion', 'BuildVersion'):
+            r = run('ideviceinfo', '-k', k, check=False, capture=True)
+            vals.append(r.stdout.strip() if r.returncode == 0 else '')
+        return tuple(vals) if all(vals) else None
+    for d in usbmux_info():
+        vals = tuple(str(d.get(k) or '') for k in ('ProductType', 'ProductVersion', 'BuildVersion'))
+        if all(vals):
+            return vals
+    return None
 
 def detect_board():
     """Board of the iPhone on USB: from DFU/recovery (CPID/BDID) or from iOS (ProductType); None if unknown."""
@@ -337,7 +379,8 @@ def cmd_precheck(a):
     sel = load_selected()
     build = a.build or sel.get('build') or die("no iOS version selected (dualboot.py select)")
     board = a.board or sel.get('board') or pick_board(a)
-    sys.exit(0 if run_precheck(board, build, a.ipsw or (sel.get('ipsw') or None if sel.get('build') == build else None)) else 1)
+    sel_ipsw = sel.get('ipsw') if sel.get('build') == build else None
+    sys.exit(0 if run_precheck(board, build, a.ipsw or sel_ipsw) else 1)
 
 def cmd_profile(a):
     run(sys.executable, os.path.join(LIB, 'mkprofile.py'), '--ipsw', a.ipsw, '--board', pick_board(a),
@@ -423,10 +466,56 @@ def extract_plain_dmg(ipsw, kind, tmp, what):
         die(f"could not extract the {what} DMG (ipsw output below; the AEA key needs network access)\n" + log[-1500:])
     return dmgs[0]
 
+def apfs_source(ws):
+    """The workspace's stock filesystem image, when it was kept for native staging."""
+    p = ws.state.get('rootfs_dmg')
+    return p if p and os.path.exists(p) else None
+
+def native_stream(ssh, source, dest, paths=None, excludes=(), strip='', what=''):
+    """Tar an APFS image straight over SSH (no hdiutil, no mountpoint, no temp copy)."""
+    ssh._iproxy()
+    cmd = (f'mkdir -p {dest} && tar --numeric-owner --warning=no-unknown-keyword '
+           f'-C {dest} -xpf - && echo STREAM-OK')
+    err = tempfile.TemporaryFile()
+    proc = subprocess.Popen(ssh_argv(ssh) + ['-o', 'Compression=no', cmd],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    error = None
+    try:
+        apfs_stage.stream_image(source, proc.stdin, paths=paths, excludes=excludes, strip=strip)
+    except Exception as e:                       # BrokenPipe, APFSError, tarfile ...
+        error = e
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+    out, _ = proc.communicate()
+    err.seek(0)
+    detail = err.read().decode('utf-8', 'replace')
+    err.close()
+    if proc.returncode or b'STREAM-OK' not in (out or b''):
+        warn(f"copying {what or source} to {dest} failed: "
+             f"{error or detail.strip()[-400:]}")
+        return False
+    return True
+
+def _image_rel(path):
+    """'./private/var' / '/private/var' -> 'private/var' (keeps a leading dot like .fseventsd)."""
+    path = path.strip()
+    if path.startswith('./'):
+        path = path[2:]
+    return path.strip('/')
+
 def prepare_rootfs(ws, ipsw, dmg=None):
     """Stock binaries the patched daemons are built from, the launchd job cache (System/Library/xpc) and the system
     apps (private/var/staged_system_apps: the restore moves them off the System volume, so rdsetup cannot copy them
     from the phone; install_system_apps uploads them to DataB). dmg: an already decrypted filesystem DMG (2nd iOS)."""
+    if IS_MACOS:
+        _prepare_rootfs_macos(ws, ipsw, dmg)
+    else:
+        _prepare_rootfs_native(ws, ipsw, dmg)
+
+def _prepare_rootfs_macos(ws, ipsw, dmg=None):
     need = [p.lstrip('/') for _, p, _ in DAEMONS] + ['System/Library/xpc', 'private/var/staged_system_apps']
     if all(os.path.exists(ws.p('rootfs', n)) for n in need):
         return
@@ -450,6 +539,35 @@ def prepare_rootfs(ws, ipsw, dmg=None):
         run('hdiutil', 'detach', mnt, check=False, capture=True)
         shutil.rmtree(tmp, ignore_errors=True)
     say("rootfs: done")
+
+def _prepare_rootfs_native(ws, ipsw, dmg=None):
+    """Windows: keep the filesystem image and stream the big app bundles from it later.
+
+    Extracting staged_system_apps (~1.2 GB) to NTFS would lose the executable bits and make a second copy;
+    only the launchd job cache and the stock daemons (for profile generation) are materialised.
+    """
+    xpc = 'System/Library/xpc/launchd.plist'
+    need = [p.lstrip('/') for _, p, _ in DAEMONS] + ['System/Library/xpc']
+    cached = apfs_source(ws)
+    staged = os.path.isdir(ws.p('rootfs/private/var/staged_system_apps'))
+    if all(os.path.exists(ws.p('rootfs', n)) for n in need) and (staged or cached):
+        return
+    tmp = ws.p('build/fsdmg'); os.makedirs(tmp, exist_ok=True)
+    if not dmg:
+        say("rootfs: extracting + decrypting the filesystem DMG (needs network for the AEA key; a few minutes, ~10 GB) ...")
+        extracted = extract_plain_dmg(ipsw, 'fs', tmp, 'rootfs')
+        dmg = os.path.join(tmp, os.path.basename(extracted))
+        if os.path.abspath(extracted) != os.path.abspath(dmg):
+            shutil.move(extracted, dmg)
+    # a caller-provided image (the 2nd iOS keeps build/os2img/fs.dmg) stays where it is
+    say("rootfs: reading the launchd cache and stock daemons from the filesystem image ...")
+    try:
+        apfs_stage.extract_tree(dmg, ws.p('rootfs'), paths=need)
+    except apfs.APFSError as e:
+        die(f"cannot read the filesystem image {dmg}: {e}")
+    ws.state['rootfs_dmg'] = os.path.abspath(dmg)
+    ws.save()
+    say("rootfs: done (system apps stream from the image during provisioning)")
 
 def prepare_tickets(ws):
     """TSS-personalised IM4M (for the setup chain and the SEP image) + rsep.img4. Needs the phone in (pwned) DFU."""
@@ -533,7 +651,7 @@ def setup_boot(ws, mode):
 def cmd_install(a):
     bad = host_check()
     if bad:
-        die("the Mac is missing tools - run ./setup.sh first:\n      " + "\n      ".join(bad))
+        die(host_tools_message(bad))
     sel = load_selected()
     if sel.get('build') and not getattr(a, 'build', None) and not a.skip_precheck:
         prof = find_profile(sel.get('board') or pick_board(), sel['build'])
@@ -553,7 +671,7 @@ def cmd_install(a):
         build = ch[int(input("   which number is the iOS installed on the phone? ")) - 1][0]
     ver = sel.get('version', '') if sel.get('build') == build else \
         next((v for b, v, _ in version_choices(board) if b == build), '')
-    given_ipsw = getattr(a, 'ipsw', None) or (sel.get('ipsw') or None if sel.get('build') == build else None)
+    given_ipsw = getattr(a, 'ipsw', None) or (sel.get('ipsw') if sel.get('build') == build else None)
     prof = ensure_profile(board, build, ver, given_ipsw)
     say(f"iPhone ECID {q['ECID']}  {board}  -> profile iOS {prof['version']} ({prof['build']})"
         f"{'' if prof.get('tested') else '  [NOT DEVICE-TESTED]'}")
@@ -626,7 +744,7 @@ def cmd_remove(a):
     cands = [(d, s) for d, s in workspaces_for(q['ECID']) if s.get('build')]
     if not cands:
         die("no workspace for this phone (the setup ramdisk needs the IPSW + ticket) - run install first or "
-            "use the Mac it was installed from")
+            "use the computer it was installed from")
     d, s = cands[-1]
     ws = Workspace(q['ECID'], find_profile(s['board'], s['build']))
     staged = [w for w, st in os2_workspaces(q['ECID']) if st.get('staged')]
@@ -659,26 +777,53 @@ DAEMONS = [  # mkdaemon name, stock program, weak dylib (OS B fix loaded into th
 ]
 JOBS = ['com.apple.CommCenter', 'com.apple.CoreAuthentication.daemon', 'com.apple.ctkd', 'com.apple.mobile.lockdown',
         'com.apple.securityd']
+DAEMON_FILES = ([n for n, _, _ in DAEMONS] + [l + '.plist' for l in JOBS + ['com.apple.watchdogd']])
+
+def _import_daemons(ws):
+    """Copy prebuilt daemons from OSB_DAEMONS into the workspace.
+
+    mkdaemon.py signs natively on every host now, but OSB_DAEMONS is still useful to reuse a Mac-built set or to
+    supply daemons without the stock rootfs (typically `<mac-workspace>/build/daemons`)."""
+    src = os.environ.get('OSB_DAEMONS')
+    if not src:
+        return
+    if not os.path.isdir(src):
+        die(f"OSB_DAEMONS={src} is not a directory (expected the daemons + job plists of <workspace>/build/daemons)")
+    dst = ws.p('build/daemons'); os.makedirs(dst, exist_ok=True)
+    for name in DAEMON_FILES:
+        have, want = os.path.join(dst, name), os.path.join(src, name)
+        if not os.path.exists(have) and os.path.exists(want):
+            shutil.copy2(want, have)
+
+def check_daemons(ws):
+    """Refuse early when the patched daemons are neither buildable here nor prebuilt."""
+    _import_daemons(ws)
+    if os.path.exists(ws.p('rootfs/usr/libexec/securityd')):
+        return
+    missing = [n for n in DAEMON_FILES if not os.path.exists(ws.p('build/daemons', n))]
+    if not missing:
+        return
+    shown = ', '.join(missing[:4]) + (', ...' if len(missing) > 4 else '')
+    die(f"the patched daemons are missing ({shown}) and there is no stock rootfs ({ws.p('rootfs')}) to build them "
+        "from.\n"
+        "    Run the installer again so the filesystem DMG is extracted, or point OSB_DAEMONS at a directory with\n"
+        f"    the daemons + job plists. Expected in: {ws.p('build/daemons')}")
 
 def ensure_daemons(ws):
     """Patched daemon copies + job plists in <ws>/build/daemons (rebuilt from the rootfs when it is available)."""
+    _import_daemons(ws)
     have_rootfs = os.path.exists(ws.p('rootfs/usr/libexec/securityd'))
     os.makedirs(ws.p('build/daemons'), exist_ok=True)
-    for name, path, weak in DAEMONS:
-        if have_rootfs:
-            ws.py('mkdaemon.py', name, path, *(['--weak-dylib', weak] if weak else []), capture=True)
-        elif not os.path.exists(ws.p('build/daemons', name)):
-            die(f"{name} is missing and there is no rootfs ({ws.p('rootfs')}) to build it from")
-    wd = ws.p('build/daemons/com.apple.watchdogd.plist')
     if have_rootfs:
+        for name, path, weak in DAEMONS:
+            ws.py('mkdaemon.py', name, path, *(['--weak-dylib', weak] if weak else []), capture=True)
         import plistlib
         c = plistlib.load(open(ws.p('rootfs/System/Library/xpc/launchd.plist'), 'rb'))
         j = dict(c['LaunchDaemons']['/System/Library/LaunchDaemons/com.apple.watchdogd.plist'])
         for k in ('KeepAlive', 'LaunchEvents', '_PanicOnCrash'):
             j.pop(k, None)
-        plistlib.dump(j, open(wd, 'wb'), fmt=plistlib.FMT_XML)
-    elif not os.path.exists(wd):
-        die("com.apple.watchdogd.plist is missing and there is no rootfs")
+        plistlib.dump(j, open(ws.p('build/daemons/com.apple.watchdogd.plist'), 'wb'), fmt=plistlib.FMT_XML)
+    check_daemons(ws)
 
 def build_stage(ws):
     st = ws.p('build/stage')
@@ -716,11 +861,45 @@ def stream_tar(ssh, src_dir, names, dest, extra_tar=()):
 
 def connect_osb(ecid=None, ws=None):
     ws = ws or only_installed_ws(ecid)
-    udid = device_udid(ws.ecid) or die("no iPhone on USB - is 2nd Data booted?")
+    udid = device_udid(ws.ecid) or die("no iPhone on USB - is 2nd Data booted?"
+                                       + (" (Windows: run setup.cmd if pymobiledevice3 is missing)" if IS_WINDOWS else ""))
     ssh = SSH(ws, udid)
     if not ssh.wait(timeout=120):
         die("cannot SSH into 2nd Data (wait until it has booted, then retry)")
     return ws, ssh
+
+def _staged_apps(ws):
+    """[(bundle name, CFBundleExecutable)] of the build's staged_system_apps, from the image or an extracted rootfs."""
+    import plistlib
+    image = apfs_source(ws)
+    root = '/private/var/staged_system_apps'
+    pairs = []
+    if image:
+        try:
+            apps = [n for n, info in apfs_stage.list_directory(image, root)
+                    if info.is_dir and n.endswith('.app')]
+            infos = apfs_stage.read_files(image, [f'{root}/{a}/Info.plist' for a in apps])
+        except apfs.APFSError as e:
+            warn(f"cannot read the rootfs image: {e}"); return []
+        for app in apps:
+            data = infos.get(f'{root}/{app}/Info.plist')
+            if not data:
+                continue
+            exe = plistlib.loads(data).get('CFBundleExecutable')
+            if exe:
+                pairs.append(f'{app}:{exe}')
+        return pairs
+    staged = ws.p('rootfs/private/var/staged_system_apps')
+    if not os.path.isdir(staged):
+        return []
+    for app in sorted(os.listdir(staged)):
+        info = os.path.join(staged, app, 'Info.plist')
+        if app.endswith('.app') and os.path.exists(info):
+            with open(info, 'rb') as f:
+                exe = plistlib.load(f).get('CFBundleExecutable')
+            if exe:
+                pairs.append(f'{app}:{exe}')
+    return pairs
 
 def install_system_apps(ws, ssh):
     n = ssh.run('ls -d /private/var/containers/Bundle/Application/*/*.app 2>/dev/null | wc -l', check=False).stdout.strip()
@@ -733,12 +912,18 @@ def install_system_apps(ws, ssh):
         say(f"system apps: already installed ({n})"); return
     on_dev = ssh.run('ls /private/var/staged_system_apps 2>/dev/null | wc -l', check=False).stdout.strip()
     if int(on_dev or 0) == 0:          # rdsetup copies them into DataB at install; fall back to the rootfs copy
+        image = apfs_source(ws)
         staged = ws.p('rootfs/private/var/staged_system_apps')
-        if not os.path.isdir(staged):
+        if not image and not os.path.isdir(staged):
             warn("neither the phone nor the rootfs has staged_system_apps - skipping system apps"); return
         say("system apps: copying staged_system_apps (~1.2 GB) ...")
-        if not stream_tar(ssh, ws.p('rootfs/private/var'), ['staged_system_apps'], '/private/var',
-                          extra_tar=('--uid', '0', '--gid', '0')):
+        if image:
+            ok = native_stream(ssh, image, '/private/var', paths=['private/var/staged_system_apps'],
+                               strip='private/var', what='staged_system_apps')
+        else:
+            ok = stream_tar(ssh, ws.p('rootfs/private/var'), ['staged_system_apps'], '/private/var',
+                            extra_tar=('--uid', '0', '--gid', '0'))
+        if not ok:
             warn("copying staged_system_apps failed"); return
     say("system apps: installing with SystemAppMigrator (~5 minutes) ...")
     ssh.run('/var/jb/usr/bin/sysapps', check=False, timeout=1200)
@@ -748,23 +933,22 @@ def install_system_apps(ws, ssh):
 def refresh_system_apps(ws, ssh):
     """After a stock update (developing): replace the old build's system apps on DataB in place with this build's
     (device/sysapps-refresh.sh). SystemAppMigrator, even with didUpgrade, cannot update them from 2nd Data."""
-    import plistlib
+    image = apfs_source(ws)
     staged = ws.p('rootfs/private/var/staged_system_apps')
-    if not os.path.isdir(staged):
+    if not image and not os.path.isdir(staged):
         warn("no staged_system_apps in the rootfs - system apps not refreshed"); return
-    pairs = []
-    for app in sorted(os.listdir(staged)):
-        info = os.path.join(staged, app, 'Info.plist')
-        if app.endswith('.app') and os.path.exists(info):
-            exe = plistlib.load(open(info, 'rb')).get('CFBundleExecutable')
-            if exe:
-                pairs.append(f'{app}:{exe}')
+    pairs = _staged_apps(ws)
     say(f"system apps: updated from {ws.state['updated_from']} - replacing the installed system apps with this "
         f"build's ({len(pairs)} staged) ...")
     T = '/var/jb/tmp/dualboot-sysapps'
     ssh.run(f'rm -rf {T}', check=False)
-    if not stream_tar(ssh, ws.p('rootfs/private/var/staged_system_apps'), ['.'], f'{T}/new',
-                      extra_tar=('--uid', '0', '--gid', '0')):
+    if image:
+        ok = native_stream(ssh, image, f'{T}/new', paths=['private/var/staged_system_apps'],
+                           strip='private/var/staged_system_apps', what='the new system apps')
+    else:
+        ok = stream_tar(ssh, ws.p('rootfs/private/var/staged_system_apps'), ['.'], f'{T}/new',
+                        extra_tar=('--uid', '0', '--gid', '0'))
+    if not ok:
         warn("copying the new system apps failed"); return
     st = ws.p('build/stage-sysapps'); shutil.rmtree(st, ignore_errors=True); os.makedirs(st)
     shutil.copy2(os.path.join(ROOT, 'device/sysapps-refresh.sh'), st)
@@ -779,27 +963,25 @@ def refresh_system_apps(ws, ssh):
     say(f"system apps: done (old bundles kept in {bak} on the phone)")
     ssh.run('/var/jb/usr/bin/sbreload >/dev/null 2>&1 || killall -9 SpringBoard', check=False)
 
-def pair_with_mac(ws, ssh):
-    r = run('idevicepair', '-u', ssh.udid, 'validate', check=False, capture=True)
-    if r.returncode == 0:
-        say("the Mac is paired with 2nd Data"); return
-    r = run('idevicepair', '-u', ssh.udid, 'pair', check=False, capture=True)
-    if 'SUCCESS' in (r.stdout + r.stderr):
-        say("pair OK"); return
+def pair_with_computer(ws, ssh):
+    if IS_WINDOWS:
+        say("if the iPhone asks, tap 'Trust' (do not touch anything else while the alert is up)")
+    ok, out = pair_device(ssh.udid, timeout=120 if IS_WINDOWS else None)
+    if ok:
+        say("this computer is paired with 2nd Data"); return
     say("On the iPhone: tap 'Trust' (do not touch anything else while the alert is up)")
     for _ in range(3):
         if sys.stdin.isatty():
             input("   -> press Enter after tapping Trust ")
         else:
             time.sleep(20)
-        r = run('idevicepair', '-u', ssh.udid, 'pair', check=False, capture=True)
-        if 'SUCCESS' in (r.stdout + r.stderr):
+        ok, out = pair_device(ssh.udid, timeout=120 if IS_WINDOWS else None)
+        if ok:
             say("pair OK"); return
-        warn((r.stdout + r.stderr).strip())
-        if 'denied' in (r.stdout + r.stderr):
+        warn(out.strip()[-400:])
+        if 'denied' in out.lower():
             ssh.run('launchctl kickstart -k system/com.apple.mobile.lockdown', check=False)
-            run('idevicepair', '-u', ssh.udid, 'pair', check=False, capture=True)
-    warn("pairing not finished - redo it later with: idevicepair pair")
+    warn("pairing not finished - redo it later with: ./dualboot.py provision --apply")
 
 def cmd_provision(a, ws=None):
     ws, ssh = connect_osb(getattr(a, 'ecid', None), ws)
@@ -809,7 +991,7 @@ def cmd_provision(a, ws=None):
     if not isinstance(ws, OS2Workspace) and running:
         die(f"the phone is running the 2nd iOS ({running}), not 2nd Data - use ./dualboot.py os2 provision")
     first = not ws.state.get('provisioned')
-    say("building the patched daemons ..."); ensure_daemons(ws)
+    say("preparing the patched daemons ..."); ensure_daemons(ws)
     st = build_stage(ws)
     P = '/var/jb/tmp/dualboot-payload'
     say("uploading the payload ...")
@@ -833,7 +1015,7 @@ def cmd_provision(a, ws=None):
         say("applying now (osb-boot.sh: swap daemons, activation, enable tweaks, respring) ...")
         ssh.run('nohup /var/jb/usr/bin/zsh /var/jb/usr/libexec/osb-boot.sh >/dev/null 2>&1 &', check=False)
         time.sleep(30)
-        pair_with_mac(ws, ssh)
+        pair_with_computer(ws, ssh)
     else:
         say("updated. Daemon/boot changes take effect on the next boot (or run: provision --apply)")
     say("provision: done")
@@ -873,8 +1055,11 @@ def os2_ws(ecid=None, need='ready'):
     """The one 2nd iOS workspace whose state has `need` set."""
     c = [(d, s) for d, s in os2_workspaces(ecid) if s.get(need)]
     if len(c) != 1:
-        die("no 2nd iOS installed for this phone (./dualboot.py os2 install)" if not c else
-            "more than one 2nd iOS workspace: " + ', '.join(os.path.basename(d) for d, _ in c))
+        if c:
+            die("more than one 2nd iOS workspace: " + ', '.join(os.path.basename(d) for d, _ in c))
+        if IS_WINDOWS:
+            die("no 2nd iOS installed for this phone (run: dualboot.cmd -> 2nd iOS -> Install)")
+        die("no 2nd iOS installed for this phone (./dualboot.py os2 install)")
     d, s = c[0]
     return OS2Workspace(os.path.basename(d)[len(OS2_PREFIX):].split('-')[0],
                         find_profile(s['board'], s['build']) or die(f"no profile for {s['build']}"))
@@ -925,6 +1110,19 @@ def stream_strict(ssh, src_dir, dest, excludes=()):
         return False
     return True
 
+def _os2_native_steps(imgs, build):
+    """(what, source image, dest on phone, write_tar options) for the native OS2 staging."""
+    return [
+        ("rootfs -> OS2System (~14 GB)", imgs['fs'], '/var/jb/tmp/os2/sys',
+         dict(excludes=['private/var', '.fseventsd', '.Trashes', '.Spotlight-V100'])),
+        ("/private/var -> OS2Data (~1.2 GB)", imgs['fs'], '/var/jb/tmp/os2/data',
+         dict(paths=['private/var'], strip='private/var')),
+        ("OS cryptex -> Preboot (~7 GB)", imgs['sys'], f'/private/preboot/Cryptexes/ob/os2/{build}/OS',
+         dict(excludes=['.fseventsd'])),
+        ("App cryptex -> Preboot", imgs['app'], f'/private/preboot/Cryptexes/ob/os2/{build}/App',
+         dict(excludes=['.fseventsd'])),
+    ]
+
 def stage_os2(ws, ssh, imgs):
     """On 2nd Data: create + mount OS2System/OS2Data, copy the build's rootfs, /private/var and cryptexes, fix the
     cryptex links, unmount. Returns (sysdev, datadev)."""
@@ -952,27 +1150,44 @@ def stage_os2(ws, ssh, imgs):
         bail("os2-stage.sh prepare failed (see above)")
     sysdev, datadev = m.groups()
     ws.state.update(sysdev=sysdev, datadev=datadev); ws.save()
-    for kind, dmg in imgs.items():
-        mnts[kind] = attach_ro(dmg, ws.p('build/os2img', 'mnt-' + kind))
-    fs = mnts['fs']
-    if os.stat(os.path.join(fs, 'usr/libexec')).st_uid != 0:
-        bail("the filesystem DMG is attached without its owners (hdiutil -owners on was ignored) - copying it would "
-             "make every system file belong to your Mac user. Nothing was copied.")
-    if not open(os.path.join(fs, 'System/Library/CoreServices/SystemVersion.plist'), 'rb').read().count(f'<string>{B}</string>'.encode()):
-        bail(f"{imgs['fs']} is not iOS build {B}")
-    need = sum(apparent_kb(mnts[k]) for k in ('fs', 'sys', 'app')) + 2 * 1024 * 1024
+    # macOS attaches the images with hdiutil (as before); elsewhere the APFS reader streams them directly. OSB_NATIVE=1
+    # exercises the native path on a Mac too.
+    native = not IS_MACOS or os.environ.get('OSB_NATIVE') == '1'
+    if native:
+        try:
+            version = apfs_stage.read_file(imgs['fs'], '/System/Library/CoreServices/SystemVersion.plist')
+            if version.count(f'<string>{B}</string>'.encode()) == 0:
+                bail(f"{imgs['fs']} is not iOS build {B}")
+            need = sum(apfs_stage.apparent_kb(imgs[k]) for k in ('fs', 'sys', 'app')) + 2 * 1024 * 1024
+        except apfs.APFSError as e:
+            bail(f"cannot read the iOS images: {e}")
+        steps = _os2_native_steps(imgs, B)
+    else:
+        for kind, dmg in imgs.items():
+            mnts[kind] = attach_ro(dmg, ws.p('build/os2img', 'mnt-' + kind))
+        fs = mnts['fs']
+        if os.stat(os.path.join(fs, 'usr/libexec')).st_uid != 0:
+            bail("the filesystem DMG is attached without its owners (hdiutil -owners on was ignored) - copying it would "
+                 "make every system file belong to your Mac user. Nothing was copied.")
+        if not open(os.path.join(fs, 'System/Library/CoreServices/SystemVersion.plist'), 'rb').read().count(f'<string>{B}</string>'.encode()):
+            bail(f"{imgs['fs']} is not iOS build {B}")
+        need = sum(apparent_kb(mnts[k]) for k in ('fs', 'sys', 'app')) + 2 * 1024 * 1024
+        steps = [("rootfs -> OS2System (~14 GB)", fs, '/var/jb/tmp/os2/sys', dict(excludes=['./private/var', './.fseventsd', './.Trashes', './.Spotlight-V100'])),
+                 ("/private/var -> OS2Data (~1.2 GB)", os.path.join(fs, 'private/var'), '/var/jb/tmp/os2/data', dict()),
+                 ("OS cryptex -> Preboot (~7 GB)", mnts['sys'], f'/private/preboot/Cryptexes/ob/os2/{B}/OS', dict(excludes=['./.fseventsd'])),
+                 ("App cryptex -> Preboot", mnts['app'], f'/private/preboot/Cryptexes/ob/os2/{B}/App', dict(excludes=['./.fseventsd']))]
     free = int((re.search(r'FREE (\d+)', r.stdout) or [0, 0])[1])
     say(f"2nd iOS: needs ~{need // 1048576} GB on the phone, {free // 1048576} GB free")
     if free < need:
         bail("not enough free space on the phone for the 2nd iOS")
-    steps = [("rootfs -> OS2System (~14 GB)", fs, '/var/jb/tmp/os2/sys', ['./private/var', './.fseventsd', './.Trashes', './.Spotlight-V100']),
-             ("/private/var -> OS2Data (~1.2 GB)", os.path.join(fs, 'private/var'), '/var/jb/tmp/os2/data', []),
-             ("OS cryptex -> Preboot (~7 GB)", mnts['sys'], f'/private/preboot/Cryptexes/ob/os2/{B}/OS', ['./.fseventsd']),
-             ("App cryptex -> Preboot", mnts['app'], f'/private/preboot/Cryptexes/ob/os2/{B}/App', ['./.fseventsd'])]
-    for what, src, dest, ex in steps:
+    for what, src, dest, opts in steps:
         say(f"2nd iOS: copying {what} over USB - several minutes ...")
         t0 = time.time()
-        if not stream_strict(ssh, src, dest, ex):
+        if native:
+            ok = native_stream(ssh, src, dest, what=what, **opts)
+        else:
+            ok = stream_strict(ssh, src, dest, opts['excludes'])
+        if not ok:
             bail(f"copying {what} failed - the volumes are left in place; run ./dualboot.py os2 install again, or "
                  "./dualboot.py os2 remove")
         say(f"   done in {int(time.time() - t0)} s")
@@ -990,7 +1205,7 @@ def cmd_os2_install(a):
          "this one not to boot until it has been debugged.")
     bad = host_check()
     if bad:
-        die("the Mac is missing tools - run ./setup.sh first:\n      " + "\n      ".join(bad))
+        die(host_tools_message(bad))
     base = only_installed_ws(getattr(a, 'ecid', None))       # 2nd Data: APTicket, SEP image, SSH key, running system
     board = base.profile['board']
     build = a.build
@@ -1013,6 +1228,9 @@ def cmd_os2_install(a):
     prof = ensure_profile(board, build, ver, a.ipsw)
     ws = OS2Workspace(base.ecid, prof)
     ws.state.update(board=board, build=build, base=os.path.basename(base.root)); ws.save()
+    if prof['build'] == base.profile['build'] and os.path.isdir(base.p('build/daemons')):
+        # daemons are patched per iOS build: the same build's copies are valid for the 2nd iOS as well
+        shutil.copytree(base.p('build/daemons'), ws.p('build/daemons'), dirs_exist_ok=True)
     say(f"2nd iOS: iOS {prof['version']} ({build}) for {board}, workspace {ws.root}")
     for f in ('apticket.installed.der', 'rsep.img4'):
         shutil.copy2(base.p('out', f), ws.p('out', f))
@@ -1040,6 +1258,7 @@ def cmd_os2_install(a):
     say("A normal reboot still goes to stock iOS; ./boot.sh still boots 2nd Data.")
 
 def cmd_os2_boot(a):
+    check_windows_dfu()
     q, resume = current_device()
     ws = os2_ws(q['ECID'])
     say(f"Boot the 2nd iOS {ws.profile['version']} ({ws.profile['build']}) from {ws.state.get('sysdev')} "
@@ -1095,7 +1314,8 @@ def cmd_os2_remove(a):
 def cmd_os2_status(a):
     ws = os2_workspaces()
     if not ws:
-        say("no 2nd iOS workspace (./dualboot.py os2 install --build <build>)")
+        say("no 2nd iOS workspace" + (" (dualboot.cmd -> 2nd iOS -> Install)" if IS_WINDOWS
+                                       else " (./dualboot.py os2 install --build <build>)"))
     for d, s in ws:
         say(f"{os.path.basename(d)}: iOS {s.get('build', '?')} ready={bool(s.get('ready'))} "
             f"OS2System={s.get('sysdev', '-')} OS2Data={s.get('datadev', '-')} last_boot={s.get('last_boot', '-')}")

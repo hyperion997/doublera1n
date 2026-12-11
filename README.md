@@ -23,6 +23,9 @@ cd doublera1n
 ```
 That's it. Plug the iPhone in booted into iOS (its version is read automatically), then put it into pwned DFU when it asks. The first time `boot.sh` installs 2nd Data (it asks for pwned DFU once more for the first boot), every time after it just boots 2nd Data.
 
+On Windows, `boot.cmd` boots an existing workspace and `install`/`remove`/`os2 install` run natively: the APFS images,
+the patched daemons and their ad-hoc signatures are all produced in Python (see [Windows](#windows-experimental-native-apfs-and-daemon-signing)).
+
 Updated stock iOS? Plug the iPhone in booted into the new iOS and run `./boot.sh`: 2nd Data is rebuilt for the new build and DataB (apps, data, jailbreak) is kept. *(developing feature, not device-tested yet)*
 
 On first use it runs `./setup.sh` by itself, which installs the Homebrew tools (libimobiledevice, libirecovery, ldid, libusb, ipsw) and creates `.venv` from `requirements.txt`. `.venv/` is machine-local, run `./setup.sh` again any time to repair it (if needed).
@@ -61,10 +64,80 @@ Stock iOS and DataB are not touched, and a normal reboot still goes to stock iOS
 "Remove 2nd Data" refuses while a 2nd iOS is installed (both use the same folder in Preboot): remove the 2nd iOS first.
 
 ## Requirements
-- A Mac (support both Apple silicon and Intel) with Homebrew. `setup.sh` installs libimobiledevice, libirecovery, ldid, libusb, [ipsw](https://github.com/blacktop/ipsw) and creates `.venv`.
+- A Mac (support both Apple silicon and Intel) with Homebrew. `setup.sh` installs libimobiledevice, libirecovery, ldid, libusb, [ipsw](https://github.com/blacktop/ipsw) and creates `.venv`. Windows runs the same build natively (APFS images, daemon patching and ad-hoc signing); see [Windows](#windows-experimental-native-apfs-and-daemon-signing).
 - A usbliter8 board (RP2350) for pwned DFU. I'd recommend using the board i put the image below.
 - A13: iPhone SE 2 (iPhone12,8, d79ap), iPad 9 Wi-Fi / Cellular (iPad12,1 j181ap / iPad12,2 j182ap), for iPad 9: added support but untested.
 - Any iOS 27.x build of that iPhone. 2nd Data always runs the build installed on the phone (i might be extend to iOS 26 soon?).
+
+## Windows (experimental: native APFS and daemon signing)
+
+Booting, SSH, provisioning over SSH, `status`, `doctor`, `versions`, `select`, `profile`, `precheck`, `install`,
+`rebuild`, `remove` and `os2 install` work on Windows 10/11. The APFS images the host creates - the setup ramdisk,
+the `jbrd` boot ramdisk, and the rootfs/cryptex staging - are written or streamed by the pure-Python APFS layer
+(`lib/apfs/`). Trust-cache CDHashes are read without `codesign` (`lib/macho.py`), and the patched daemons are
+re-signed with `lib/codesign.py`, a pure-Python writer for the same ad-hoc signature `ldid -S` produces
+(SHA-256 CodeDirectory, designated requirement, XML + DER entitlements). Nothing in the build needs macOS.
+
+> [!WARNING]
+> Windows support is implemented but has not been tested on a real iPhone yet. Treat it as experimental and keep
+> macOS around. The rebuilt setup ramdisk and the real `mk_osbjb` output (OS B `.img4` set + 96 MiB `jbrd`) pass
+> `fsck_apfs -n` and mount cleanly, but they still need to be booted on a device.
+
+### Windows setup
+
+1. Install 64-bit **Python 3.9 or newer** and tick "Add python.exe to PATH" ([python.org](https://www.python.org/downloads/windows/)).
+2. Install [iTunes for Windows](https://www.apple.com/itunes/download/win64) (or the Apple Devices app) so **Apple Mobile Device Service** runs and the iPhone can pair. Unlock the iPhone and tap **Trust** when asked.
+3. Install [ipsw](https://github.com/blacktop/ipsw):
+   ```
+   scoop bucket add blacktop https://github.com/blacktop/scoop-bucket.git
+   scoop install blacktop/ipsw
+   ```
+   No Scoop? Download the Windows binary from the [releases page](https://github.com/blacktop/ipsw/releases) and put it on `PATH`.
+4. Enable the **OpenSSH Client**: Settings > Apps > Optional features > Add a feature > OpenSSH Client. `ssh`, `scp` and `tar` must be on `PATH`.
+5. Install [libusb](https://libusb.info) and use [Zadig](https://zadig.akeo.ie) to bind the iPhone's **DFU** and **Recovery** USB devices to **WinUSB**. `pymobiledevice3` (IRecv) and usbliter8 need this. Leave the normal iOS mode on Apple's driver.
+6. Run `setup.cmd` (or `powershell -ExecutionPolicy Bypass -File .\setup.ps1`). It creates `.venv`, installs `pyimg4`, `pyusb`, `pymobiledevice3` and `pyserial`, and checks the prerequisites.
+
+### Windows usage
+
+```
+boot.cmd                 boot 2nd Data (phone in pwned DFU)
+dualboot.cmd             numbered menu: boot, SSH, provision, status, doctor, select, precheck, 2nd iOS
+dualboot.cmd status      run any CLI command directly
+```
+`boot.cmd` and `dualboot.cmd` create the virtualenv on first use, like `boot.sh` does on macOS.
+
+The workspace lives in `%USERPROFILE%\dualboot-work`. The patched daemons are built from the stock rootfs that the
+installer extracts from the filesystem DMG, then signed here. To reuse a set from another workspace (or supply one
+without the rootfs) point `OSB_DAEMONS` at its `build/daemons` directory:
+```
+set OSB_DAEMONS=C:\Users\you\dualboot-work\<ecid>-<build>\build\daemons
+```
+The daemons are patched **per iOS build**: if stock iOS updates, the new build's rootfs is extracted and the daemons
+rebuilt (`install` keeps DataB). `os2 install` reuses the 2nd Data workspace's daemons only when it stages the same
+build; for a different 2nd iOS build let it extract that build's rootfs or point `OSB_DAEMONS` at daemons built for
+that build.
+Store the workspace elsewhere with:
+```
+set DUALBOOT_HOME=D:\dualboot-work
+```
+
+SSH is tunnelled with `pymobiledevice3 usbmux forward`; `iproxy` is not needed. `install`/`remove` read the rdsetup
+result from the RP2350 UART, so plug the board in and (if Windows picks the wrong port) name it:
+```
+set OSB_SERIAL=COM5
+```
+
+If `ssh` refuses the workspace key as "too open" (Windows ACLs from copying the folder), restrict it to your account: `icacls <workspace>\out\osb_ssh\id_ed25519 /inheritance:r /grant:r "%USERNAME%:R"`.
+
+### Still untested on Windows
+
+There is no macOS-only step left, but the native path has not booted a real iPhone yet. On Windows the rebuilt setup
+ramdisk, the whole OS B set (`mk_osb.py` + `mk_osbjb.py`: 15 `.img4` files) and the real 96 MiB `jbrd` were generated
+natively; on macOS the rampdisks pass `fsck_apfs -n`, attach read-only and match their staging trees byte for byte
+(`jbrd` trust cache: 3538 entries incl. the six patched daemons), and the daemon signer reproduces `ldid`'s signatures
+byte for byte (`payload/setup/rdsetup`, the `payload/device` dylibs). The real 16 MiB App cryptex also reads natively:
+all 1308 entries and all 1155 files match the macOS mount, including the 869 LZBITMAP-compressed files. A device boot
+and the System cryptex (2.4 GB AEA) are still to be tested.
 
 ## Untested iOS version
 

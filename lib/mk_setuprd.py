@@ -7,16 +7,24 @@ two files) whose restored_external is rdsetup, plus its trust cache with rdsetup
   /usr/local/bin/restored_external    = rdsetup (payload/setup/rdsetup, built from src/rdsetup.c)
   /usr/local/share/dualboot/mode      = "install" | "remove"
 Both are signed with $OSB_OUT/apticket.im4m (our iBoot does not check AP image signatures anyway).
-Nothing here touches the phone."""
-import os, shutil, struct, subprocess, sys, tempfile
+Nothing here touches the phone.
+
+On macOS the image is edited by attaching it with hdiutil, exactly as before.  Elsewhere the APFS tree is read
+directly and rebuilt with the pure-Python APFS writer; file contents are streamed from the source volume, not
+extracted to a temporary directory.  OSB_NATIVE=1 forces the native path on macOS too (for testing)."""
+import os, shutil, struct, subprocess, sys, tempfile, time
 from pyimg4 import IM4P, IM4M, IMG4
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import osbcfg
+from apfs import reader, writer
+import macho
 
 ROOT = os.path.dirname(HERE)
 RDSETUP = os.environ.get('OSB_RDSETUP') or os.path.join(ROOT, 'payload/setup/rdsetup')
+NATIVE = os.environ.get('OSB_NATIVE') == '1'
+USE_HDIUTIL = not NATIVE and sys.platform == 'darwin' and shutil.which('hdiutil') is not None
 
 def sh(*a):
     r = subprocess.run(a, capture_output=True, text=True)
@@ -25,10 +33,96 @@ def sh(*a):
     return r.stdout + r.stderr
 
 def cdhash(path):
-    for l in sh('codesign', '-dvvv', *osbcfg.arm64e_arch(path), path).splitlines():
-        if l.startswith('CDHash='):
-            return bytes.fromhex(l.split('=', 1)[1])
-    sys.exit(f"no CDHash for {path}")
+    if not NATIVE and shutil.which('codesign'):
+        for l in sh('codesign', '-dvvv', *osbcfg.arm64e_arch(path), path).splitlines():
+            if l.startswith('CDHash='):
+                return bytes.fromhex(l.split('=', 1)[1])
+        sys.exit(f"no CDHash for {path}")
+    try:
+        return macho.cdhash(path)
+    except (OSError, macho.MachOError) as e:
+        sys.exit(f"no CDHash for {path}: {e}")
+
+def _find(entry, name):
+    for child in entry.children:
+        if child.name == name:
+            return child
+    return None
+
+def _walk(entry, path):
+    for part in path.split('/'):
+        entry = _find(entry, part)
+        if entry is None:
+            return None
+    return entry
+
+def _replace_file(entry, data, mode):
+    """Swap a regular file's data, dropping any decmpfs metadata that no longer applies."""
+    kind = entry.mode & 0o170000 or writer.S_IFREG
+    entry.mode = kind | (mode & 0o7777)
+    entry.data = data
+    entry.has_stream = True          # plain bytes now need a real data fork
+    for name in (writer.DECMPFS_XATTR, writer.RSRC_FORK_XATTR):
+        entry.xattrs.pop(name, None)
+    entry.bsd_flags &= ~writer.BSD_COMPRESSED
+    entry.internal_flags &= writer.INODE_PRESERVED_FLAGS
+    entry.uncompressed_size = None
+
+def _add_mode_file(root, mode):
+    share = _walk(root, 'usr/local/share')
+    if share is None:
+        sys.exit("!! restore ramdisk has no usr/local/share")
+    now = time.time_ns()
+    dualboot = _find(share, 'dualboot')
+    if dualboot is None:
+        dualboot = writer.Entry(name='dualboot', mode=writer.S_IFDIR | 0o755,
+                                uid=share.uid, gid=share.gid,
+                                times=share.times or (now,) * 4)
+        share.children.append(dualboot)
+        share.children.sort(key=lambda e: e.name)
+    data = (mode + '\n').encode('ascii')
+    entry = _find(dualboot, 'mode')
+    if entry is None:
+        entry = writer.Entry(name='mode', mode=writer.S_IFREG | 0o644,
+                             uid=share.uid, gid=share.gid, times=(now,) * 4,
+                             data=data)
+        dualboot.children.append(entry)
+        dualboot.children.sort(key=lambda e: e.name)
+    else:
+        _replace_file(entry, data, 0o644)
+
+def rewrite_ramdisk(raw, mode):
+    """Replace restored_external and add the mode file, rebuilding the APFS container in place."""
+    out = raw + '.new'
+    if os.path.exists(out):
+        os.remove(out)
+    try:
+        with reader.open_image(raw) as container:
+            volumes = container.volumes()
+            if len(volumes) != 1:
+                sys.exit(f"!! restore ramdisk has {len(volumes)} APFS volumes; expected one")
+            volume = volumes[0]
+            root = writer.entry_from_volume(volume, writer.ROOT_DIR_INO, '')
+            target = _walk(root, 'usr/local/bin/restored_external')
+            if target is None:
+                sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
+            if target.is_dir or target.is_symlink:
+                sys.exit("!! restore ramdisk's usr/local/bin/restored_external is not a regular file")
+            with open(RDSETUP, 'rb') as f:
+                data = f.read()
+            _replace_file(target, data, 0o755)
+            _add_mode_file(root, mode)
+            spec = writer.VolumeSpec(name=volume.name, uuid=volume.sb.uuid,
+                                     role=volume.role, case_sensitive=True, root=root)
+            writer.create_container(
+                out, size_bytes=container.nx.block_count * container.nx.block_size,
+                volume=spec, uuid=container.nx.uuid,
+                timestamp=volume.sb.last_mod_time or time.time_ns())
+    except BaseException:
+        if os.path.exists(out):
+            os.remove(out)
+        raise
+    os.replace(out, raw)
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'install'
@@ -43,20 +137,26 @@ def main():
         pass                                  # restore ramdisks are usually stored uncompressed
     raw = osbcfg.work(f'setuprd-{mode}.raw')
     open(raw, 'wb').write(rd.payload.output().data)
-    mnt = tempfile.mkdtemp(prefix='dualboot-rd-')
-    sh('hdiutil', 'attach', '-nobrowse', '-owners', 'off', '-noverify', '-imagekey',
-       'diskimage-class=CRawDiskImage', '-mountpoint', mnt, raw)
-    try:
-        dst = os.path.join(mnt, 'usr/local/bin/restored_external')
-        if not os.path.exists(dst):
-            sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
-        shutil.copyfile(RDSETUP, dst); os.chmod(dst, 0o755)
-        os.makedirs(os.path.join(mnt, 'usr/local/share/dualboot'), exist_ok=True)
-        open(os.path.join(mnt, 'usr/local/share/dualboot/mode'), 'w').write(mode + '\n')
-        subprocess.run(['sync'])
-    finally:
-        sh('hdiutil', 'detach', mnt)
-        os.rmdir(mnt)
+    if USE_HDIUTIL:
+        mnt = tempfile.mkdtemp(prefix='dualboot-rd-')
+        sh('hdiutil', 'attach', '-nobrowse', '-owners', 'off', '-noverify', '-imagekey',
+           'diskimage-class=CRawDiskImage', '-mountpoint', mnt, raw)
+        try:
+            dst = os.path.join(mnt, 'usr/local/bin/restored_external')
+            if not os.path.exists(dst):
+                sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
+            shutil.copyfile(RDSETUP, dst); os.chmod(dst, 0o755)
+            os.makedirs(os.path.join(mnt, 'usr/local/share/dualboot'), exist_ok=True)
+            open(os.path.join(mnt, 'usr/local/share/dualboot/mode'), 'w').write(mode + '\n')
+            subprocess.run(['sync'])
+        finally:
+            sh('hdiutil', 'detach', mnt)
+            os.rmdir(mnt)
+    else:
+        try:
+            rewrite_ramdisk(raw, mode)
+        except (reader.APFSError, writer.APFSWriteError) as e:
+            sys.exit(f"!! setup ramdisk rewrite failed: {e}")
     data = open(raw, 'rb').read()
     # trust cache v1: version, uuid[16], count, entries of cdhash[20] + hash_type + flags
     tc = IM4P(open(osbcfg.ipsw('RestoreTrustCache'), 'rb').read()).payload.output().data

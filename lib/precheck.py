@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import kpf, mkprofile, dt_patch
+from ansicolor import GREEN, RED, RESET, YELLOW, tolerate_unencodable_output
 
 WORKROOT = os.environ.get('DUALBOOT_HOME') or os.path.expanduser('~/dualboot-work')
 PROFILES = os.path.join(ROOT, 'profiles')
@@ -43,7 +44,7 @@ CHAINS = [  # (name, image key, record files, excluded id prefixes) - mirrors mk
 ]
 KERNEL_TXM_FILES = sorted({f for _, _, fs, _ in CHAINS for f in fs})
 
-G, R, Y, N = '\033[1;32m', '\033[1;31m', '\033[1;33m', '\033[0m'
+G, R, Y, N = GREEN, RED, YELLOW, RESET
 results = []
 
 
@@ -173,6 +174,7 @@ def record_keys(path):
 
 
 def main():
+    tolerate_unencodable_output()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--build', required=True); ap.add_argument('--board', default='d421ap')
     ap.add_argument('--ipsw', help='local IPSW or an IPSW URL (otherwise found on ipsw.me / AppleDB; only the needed parts '

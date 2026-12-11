@@ -9,7 +9,7 @@ import usb.core
 HERE = os.path.dirname(os.path.abspath(__file__))
 JB = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import osbcfg
+import common, osbcfg
 OSBJB = '--osbjb' in sys.argv   # OS B + jailbreak ramdisk (jbinit as PID 1, jb=md0)
 OSB = '--osb' in sys.argv or OSBJB
 RESUME = '--resume' in sys.argv   # OS B normal boot instead of the setup ramdisk
@@ -43,12 +43,13 @@ def gone(timeout=15):
     return False
 
 def upload(name):
-    for attempt in range(4):              # libirecovery sometimes can't open the device right after a command
-        r = subprocess.run(['irecovery', '-f', os.path.join(C, name)], capture_output=True, text=True)
-        if not r.returncode: return
-        print(f"   upload {name} attempt {attempt + 1} failed: {r.stderr.strip()[-120:]} - retrying", flush=True)
+    path = os.path.join(C, name)
+    for attempt in range(4):
+        ok, err = common.irec_upload(path, desc=name)
+        if ok: return
+        print(f"   upload {name} attempt {attempt + 1} failed: {err.strip()[-120:]} - retrying", flush=True)
         time.sleep(2); usb.util.dispose_resources(recovery(30))
-    sys.exit(f"!! upload {name} failed: {r.stderr.strip()[-200:]}")
+    sys.exit(f"!! upload {name} failed: {err.strip()[-200:]}")
 
 def cmd(c, may_disconnect=False):
     dev = recovery()
@@ -68,12 +69,12 @@ def send(name, c, pause=0):
     if pause: time.sleep(pause)
 
 def main():
-    out = subprocess.run(['irecovery', '-q'], capture_output=True, text=True).stdout
+    q = common.irec_query() or {}
     if RESUME:                           # iBEC already up (an earlier run died after [2]): continue from firmware
-        if 'NONC:' not in out or 'PWND' in out: sys.exit("--resume needs the device sitting in iBEC")
+        if 'NONC' not in q or 'PWND' in q: sys.exit("--resume needs the device sitting in iBEC")
         print("[resume] iBEC already up - skipping [1]/[2]", flush=True)
         return stages_from_firmware()
-    if 'PWND: usbliter8' not in out: sys.exit("device not in pwned DFU")
+    if q.get('MODE') != 'DFU' or 'usbliter8' not in q.get('PWND', ''): sys.exit("device not in pwned DFU")
     print("[1] iBSS (raw)", flush=True)
     # this interpreter (.venv), not `python3` from PATH: setup.sh installs pyusb only into .venv, and a PATH
     # python3 without it dies on `import usb` before sending anything
@@ -83,9 +84,10 @@ def main():
     time.sleep(3)
     print("[2] iBEC + go", flush=True)
     upload('iBEC.img4')
-    # `irecovery -c go` (libirecovery ignores the status-stage timeout of the
-    # hand-off), then leave the device alone for 2 s instead of polling it while iBSS tears USB down
-    subprocess.run(['irecovery', '-c', 'go'], capture_output=True, text=True)
+
+    ok, err = common.irec_command('go', may_disconnect=True)
+    if not ok:
+        print(f"   go: {err}", flush=True)
     time.sleep(2)
     print(f"   iBSS left USB: {gone()}", flush=True)
     recovery(60); time.sleep(2)
@@ -97,7 +99,7 @@ def main():
     except usb.core.USBError as e:
         print(f"   bgcolor rejected ({e}) - continuing", flush=True)
     finally:
-        usb.util.dispose_resources(d)    # release the handle, or irecovery -f can't open the device
+        usb.util.dispose_resources(d)
     stages_from_firmware()
 
 def stages_from_firmware():
@@ -118,7 +120,9 @@ def stages_from_firmware():
     print(" - Kernelcache.img4", flush=True); upload('Kernelcache.img4')
     print("[6] bootx", flush=True)
     usb.util.dispose_resources(recovery(10))
-    subprocess.run(['irecovery', '-c', 'bootx'], capture_output=True, text=True)
+    ok, err = common.irec_command('bootx', may_disconnect=True)
+    if not ok:
+        print(f"   bootx: {err}", flush=True)
     time.sleep(10)
     d = usb.core.find(idVendor=0x05ac, idProduct=0x1281)
     if d:

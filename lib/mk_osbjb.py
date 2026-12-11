@@ -10,6 +10,7 @@
     other kexts and launchd - which only looks for the literal "rd=md0" - see a normal boot)
   * rtsc trust cache = System static TC (v2) + cdhashes of the ramdisk binaries and cache-override daemons
 Everything signed with the installed APTicket (mk_osb.TICKET). Nothing is written to the device here.
+OSB_NATIVE=1 forces the native APFS writer and Mach-O CDHash reader on macOS too (for testing).
 
 2nd iOS (OSB_OS2=1, DEVELOPING FEATURE - not device-tested yet): the same set for another iOS 27.x build that lives on
 its own volumes (OS2System + OS2Data, see src/os2vol.c and dualboot.py os2):
@@ -21,13 +22,15 @@ its own volumes (OS2System + OS2Data, see src/os2vol.c and dualboot.py os2):
     volume). /System/Library/Caches/com.apple.dyld -> the same directory covers dyld's own fallback search
     (it looks there before /private/preboot/Cryptexes/OS). No extra boot-arg.
   * rtsc also carries this build's OS + App cryptex trust caches (nothing loads them otherwise)"""
-import os, plistlib, shutil, struct, subprocess, sys
+import os, plistlib, shutil, stat, struct, subprocess, sys, time
 from pyimg4 import IM4P, IMG4, IM4PData, Compression
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JB = os.path.dirname(HERE)
 sys.path.insert(0, HERE); sys.path.insert(0, JB)
 import mk_osb, kpf, osbcfg
+from apfs import writer
+import macho
 
 OSB = osbcfg.work('osb')
 OUT = osbcfg.work('osbjb')
@@ -41,6 +44,7 @@ TOOLS = ('launchctl', 'bpexec', 'lsimg', 'hactpoke', 'maactivate', 'mobileactiva
 MOBILEACTIVATIOND = osbcfg.work('daemons/mobileactivationd')
 PREBUILT_FILES = ('dyld', 'launchd', 'jbloader', 'hacthook.dylib', 'launchctl', 'bpexec', 'lsimg',
                   'hactpoke', 'maactivate', 'obhook.dylib', 'bootstrap.tar.gz')
+NATIVE = os.environ.get('OSB_NATIVE') == '1'
 
 def sign(p, out):
     open(os.path.join(OUT, out), 'wb').write(IMG4(im4p=p, im4m=mk_osb.TICKET).output())
@@ -51,9 +55,31 @@ def sh(*a, **k):
     return r.stdout + r.stderr
 
 def cdhash(path):
-    for l in sh('codesign', '-dvvv', *osbcfg.arm64e_arch(path), path).splitlines():
-        if l.startswith('CDHash='): return bytes.fromhex(l.split('=', 1)[1])
-    sys.exit(f"no CDHash for {path}")
+    if not NATIVE and shutil.which('codesign'):
+        for l in sh('codesign', '-dvvv', *osbcfg.arm64e_arch(path), path).splitlines():
+            if l.startswith('CDHash='): return bytes.fromhex(l.split('=', 1)[1])
+        sys.exit(f"no CDHash for {path}")
+    try:
+        return macho.cdhash(path)
+    except (OSError, macho.MachOError) as e:
+        sys.exit(f"no CDHash for {path}: {e}")
+
+USE_HDIUTIL = not NATIVE and sys.platform == 'darwin' and shutil.which('hdiutil') is not None
+
+def ramdisk_mode(rel, st, is_dir):
+    """Permission bits for root2: git does not keep +x on Windows, so name the programs here."""
+    if is_dir:
+        return 0o755
+    if os.name == 'posix':
+        mode = stat.S_IMODE(st.st_mode)
+        if mode:
+            return mode
+    name = rel.rsplit('/', 1)[-1]
+    if (rel in ('usr/lib/dyld', 'sbin/launchd', 'jbin/jbloader') or
+            (rel.startswith('jbin/') and (name in TOOLS or name.endswith('.dylib') or
+                                          rel.startswith('jbin/daemons/')))):
+        return 0o755
+    return 0o644
 
 def build_binaries():
     os.makedirs(B, exist_ok=True)
@@ -133,8 +159,17 @@ def build_ramdisk():
     _, CACHE_BINS = build_cache(root)
     dmg = os.path.join(B, 'jbrd2.dmg')
     if os.path.exists(dmg): os.remove(dmg)
-    sh('hdiutil', 'create', '-size', '96m', '-fs', 'APFS', '-layout', 'NONE', '-volname', 'jbrd',
-       '-srcfolder', root, '-format', 'UDRW', dmg)
+    if USE_HDIUTIL:
+        sh('hdiutil', 'create', '-size', '96m', '-fs', 'APFS', '-layout', 'NONE', '-volname', 'jbrd',
+           '-srcfolder', root, '-format', 'UDRW', dmg)
+    else:
+        try:
+            tree = writer.entry_from_directory(root, mode_for=ramdisk_mode)
+            writer.create_container(dmg, size_bytes=96 << 20,
+                                    volume=writer.VolumeSpec(name='jbrd', root=tree),
+                                    timestamp=time.time_ns())
+        except writer.APFSWriteError as e:
+            sys.exit(f"!! jbrd image build failed: {e}")
     d = open(dmg, 'rb').read()
     assert d.find(b'NXSB') == 0x20, "not a raw APFS container"
     return d

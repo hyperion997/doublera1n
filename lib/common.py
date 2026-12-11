@@ -1,5 +1,15 @@
 """Shared helpers for dualboot.py: host checks, device (irecovery/usb) detection, workspace, serial capture, ssh."""
-import glob, json, os, select, shutil, subprocess, sys, termios, time
+import glob, json, os, re, select, shutil, socket, subprocess, sys, time
+
+from ansicolor import CYAN, MAGENTA, RED, RESET, YELLOW
+
+try:
+    import termios
+except ImportError:
+    termios = None
+
+IS_WINDOWS = os.name == 'nt'
+IS_MACOS = sys.platform == 'darwin'
 
 LIB = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(LIB)                      # the dualboot/ folder
@@ -7,14 +17,14 @@ DUALBOOT = LIB                                   # build/boot scripts live next 
 PROFILES = os.path.join(ROOT, 'profiles')
 PAYLOAD = os.path.join(ROOT, 'payload')
 DEVICE = os.path.join(ROOT, 'device')            # scripts installed on the phone
-WORKROOT = os.environ.get('DUALBOOT_HOME') or os.path.expanduser('~/dualboot-work')
+WORKROOT = os.path.normpath(os.environ.get('DUALBOOT_HOME') or os.path.expanduser('~/dualboot-work'))
 USBLITER8CTL = os.environ.get('USBLITER8CTL') or os.path.join(ROOT, 'tools/usbliter8ctl')
 
 # ----------------------------------------------------------------------------------------------- output
-def say(msg):  print(f"\033[1;36m[dualboot]\033[0m {msg}", flush=True)
-def warn(msg): print(f"\033[1;33m[dualboot] !\033[0m {msg}", flush=True)
+def say(msg):  print(f"{CYAN}[dualboot]{RESET} {msg}", flush=True)
+def warn(msg): print(f"{YELLOW}[dualboot] !{RESET} {msg}", flush=True)
 def die(msg):
-    print(f"\033[1;31m[dualboot] x\033[0m {msg}", flush=True)
+    print(f"{RED}[dualboot] x{RESET} {msg}", flush=True)
     sys.exit(1)
 
 def run(*a, check=True, env=None, capture=False, cwd=None, timeout=None):
@@ -27,25 +37,61 @@ def run(*a, check=True, env=None, capture=False, cwd=None, timeout=None):
 def ask(prompt, default=False):
     if os.environ.get('DUALBOOT_YES') == '1':
         return True
-    s = input(f"\033[1;35m[dualboot] ?\033[0m {prompt} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    s = input(f"{MAGENTA}[dualboot] ?{RESET} {prompt} [{'Y/n' if default else 'y/N'}] ").strip().lower()
     return default if not s else s in ('y', 'yes')
 
 # ----------------------------------------------------------------------------------------------- host
-HOST_TOOLS = {
+MAC_HOST_TOOLS = {
     'irecovery': 'brew install libirecovery (or libimobiledevice)',
     'iproxy': 'brew install libimobiledevice',
     'idevicepair': 'brew install libimobiledevice',
-    'ldid': 'brew install ldid',
     'ipsw': 'brew install blacktop/tap/ipsw',
     'codesign': 'Xcode command line tools',
     'hdiutil': 'macOS',
     'otool': 'Xcode command line tools',
     'python3': 'brew install python@3',
 }
+WINDOWS_HOST_TOOLS = {
+    'ipsw': 'scoop install ipsw  (or https://github.com/blacktop/ipsw/releases)',
+    'ssh': 'Settings > Apps > Optional features > OpenSSH Client',
+    'scp': 'Settings > Apps > Optional features > OpenSSH Client',
+    'ssh-keygen': 'Settings > Apps > Optional features > OpenSSH Client',
+    'tar': 'Windows 10/11 ships tar.exe (bsdtar)',
+}
 
 def host_check(need_ipsw=True):
     bad = []
-    for t, hint in HOST_TOOLS.items():
+    if IS_WINDOWS:
+        for t, hint in WINDOWS_HOST_TOOLS.items():
+            if t == 'ipsw' and not need_ipsw:
+                continue
+            if not shutil.which(t):
+                bad.append(f"{t}  ({hint})")
+        for mod, hint in (('pyimg4', 'pip install pyimg4'), ('usb', 'pip install pyusb'),
+                          ('pymobiledevice3', 'pip install pymobiledevice3'),
+                          ('serial', 'pip install pyserial')):
+            try:
+                __import__(mod)
+            except ImportError:
+                bad.append(f"Python module {mod}  ({hint})")
+        try:
+            import usb.core
+            usb.core.find()
+        except ImportError:
+            pass
+        except Exception as e:
+            bad.append(f"pyusb cannot use libusb/WinUSB ({e}); install libusb and bind DFU/Recovery to WinUSB "
+                       "with Zadig (see the README Windows notes)")
+        try:
+            if subprocess.run(['sc', 'query', 'Apple Mobile Device Service'], capture_output=True).returncode:
+                bad.append("Apple Mobile Device Service (install iTunes for Windows, then reconnect the iPhone)")
+        except OSError:
+            pass
+        if not os.path.exists(USBLITER8CTL):
+            bad.append(f"usbliter8ctl at {USBLITER8CTL} (set USBLITER8CTL)")
+        return bad
+
+    for t, hint in MAC_HOST_TOOLS.items():
         if t == 'ipsw' and not need_ipsw:
             continue
         if not shutil.which(t):
@@ -66,6 +112,9 @@ def host_check(need_ipsw=True):
         bad.append(f"usbliter8ctl at {USBLITER8CTL} (set USBLITER8CTL)")
     return bad
 
+def pymd3_cmd(*args):
+    return [sys.executable, '-m', 'pymobiledevice3', *map(str, args)]
+
 # ----------------------------------------------------------------------------------------------- device
 APPLE_DFU_RECOVERY = (0x1227, 0x1280, 0x1281, 0x1282, 0x1283)    # USB product IDs: DFU, Recovery (iBoot)
 
@@ -78,18 +127,126 @@ def dfu_or_recovery_on_usb():
     except Exception:
         return True                  # cannot tell: let irecovery decide
 
+def _pymd3_irec_fields(d):
+    f = dict(d.info.fields)
+    q = {}
+    for k in ('CPID', 'BDID', 'IBFL', 'SRTG'):
+        if k in f:
+            q[k] = f[k]
+    if 'ECID' in f:
+        try:
+            q['ECID'] = '0x%016X' % int(f['ECID'], 16)
+        except ValueError:
+            q['ECID'] = f['ECID']
+    mode = d.mode.name
+    q['MODE'] = ('DFU' if mode == 'DFU_MODE' else 'WTF' if mode == 'WTF_MODE'
+                 else 'Recovery' if mode.startswith('RECOVERY_MODE') else mode)
+    for k, attr in (('NONC', 'ap_nonce'), ('SNON', 'sep_nonce')):
+        v = getattr(d, attr, None)
+        if v:
+            q[k] = v.hex().upper()
+        elif k in f:
+            q[k] = f[k]
+    pwnd = f.get('PWND', '').strip('[]')
+    if not pwnd:
+        for v in f.values():
+            m = re.search(r'PWND:\[([^\]]*)\]', v)
+            if m:
+                pwnd = m.group(1)
+                break
+    if pwnd and q['MODE'] == 'DFU':
+        q['PWND'] = pwnd
+    return q
+
+def _pymd3_irec_query():
+    try:
+        from pymobiledevice3.irecv import IRecv
+    except Exception:
+        return None
+    try:
+        with IRecv(timeout=0) as d:
+            return _pymd3_irec_fields(d)
+    except Exception:
+        return None
+
+def _usb_serial_query():
+    try:
+        import usb.core
+        d = usb.core.find(idVendor=0x05ac, custom_match=lambda x: x.idProduct in APPLE_DFU_RECOVERY)
+        if d is None:
+            return None
+        sn, pid = d.serial_number or '', d.idProduct
+    except Exception:
+        return None
+    fields = {}
+    for part in sn.split(' '):
+        k, sep, v = part.partition(':')
+        if sep:
+            fields[k] = v.strip('[]')
+    q = {'MODE': 'DFU' if pid == 0x1227 else 'Recovery'}
+    for k in ('CPID', 'BDID', 'ECID', 'IBFL', 'SRTG', 'NONC', 'SNON'):
+        if k in fields:
+            q[k] = fields[k]
+    if 'PWND' in fields and q['MODE'] == 'DFU':
+        q['PWND'] = fields['PWND']
+    return q or None
+
 def irec_query():
-    if not dfu_or_recovery_on_usb():
-        return None
-    r = subprocess.run(['irecovery', '-q'], capture_output=True, text=True)
-    if r.returncode:
-        return None
-    d = {}
-    for l in r.stdout.splitlines():
-        if ':' in l:
-            k, v = l.split(':', 1)
-            d[k.strip()] = v.strip()
-    return d or None
+    if IS_MACOS and shutil.which('irecovery'):
+        if not dfu_or_recovery_on_usb():
+            return None
+        r = subprocess.run(['irecovery', '-q'], capture_output=True, text=True)
+        if r.returncode:
+            return None
+        d = {}
+        for l in r.stdout.splitlines():
+            if ':' in l:
+                k, v = l.split(':', 1)
+                d[k.strip()] = v.strip()
+        return d or None
+    return _pymd3_irec_query() or _usb_serial_query()
+
+def irec_upload(path, desc=None):
+    try:
+        from pymobiledevice3.irecv import IRecv
+    except Exception:
+        IRecv = None
+    err = ''
+    if IRecv is not None and not (IS_MACOS and shutil.which('irecovery')):
+        try:
+            with IRecv(timeout=0) as d:
+                d.send_buffer(open(path, 'rb').read(), desc=desc or os.path.basename(path))
+            return True, ''
+        except Exception as e:
+            err = f'{type(e).__name__}: {e}'
+    if shutil.which('irecovery'):
+        r = subprocess.run(['irecovery', '-f', path], capture_output=True, text=True)
+        if not r.returncode:
+            return True, ''
+        err = (r.stderr or r.stdout).strip() or err
+    return False, err or 'neither pymobiledevice3 IRecv nor irecovery is available'
+
+def irec_command(cmd, may_disconnect=False):
+    try:
+        from pymobiledevice3.irecv import IRecv
+    except Exception:
+        IRecv = None
+    err = ''
+    if IRecv is not None and not (IS_MACOS and shutil.which('irecovery')):
+        try:
+            with IRecv(timeout=0) as d:
+                d.send_command(cmd)
+            return True, ''
+        except Exception as e:
+            err = f'{type(e).__name__}: {e}'
+            if may_disconnect and ('timeout' in str(e).lower() or not dfu_or_recovery_on_usb()):
+                return True, ''
+    if shutil.which('irecovery'):
+        r = subprocess.run(['irecovery', '-c', cmd], capture_output=True, text=True)
+        if not r.returncode:
+            return True, ''
+        err = (r.stderr or r.stdout).strip() or err
+    return False, err or 'neither pymobiledevice3 IRecv nor irecovery is available'
 
 def wait_dfu(pwned=True, timeout=None):
     """Block until a device in DFU shows up (pwned DFU if pwned=True)."""
@@ -169,15 +326,46 @@ class Workspace:
         return run(sys.executable, os.path.join(DUALBOOT, script), *args, env=self.env(), **kw)
 
 # ----------------------------------------------------------------------------------------------- serial
-SERIAL_GLOB = os.environ.get('OSB_SERIAL') or '/dev/cu.usbmodem*'
+SERIAL_GLOB = os.environ.get('OSB_SERIAL') or ('/dev/cu.usbmodem*' if not IS_WINDOWS else '')
+
+def serial_ports():
+    want = os.environ.get('OSB_SERIAL')
+    if want:
+        if glob.has_magic(want):
+            return sorted(glob.glob(want))
+        if IS_WINDOWS:
+            return [want]
+        return [want] if os.path.exists(want) else []
+    if not IS_WINDOWS:
+        return sorted(glob.glob(SERIAL_GLOB))
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return []
+    ports = [p for p in list_ports.comports() if p.vid is not None and 'BTHENUM' not in (p.hwid or '').upper()]
+    ports.sort(key=lambda p: (0 if (p.vid == 0x2e8a or 'USB' in (p.description or '').upper()) else 1, p.device))
+    return [p.device for p in ports]
 
 class Serial:
     """Raw 115200 8N1 reader for the pwned-DFU board's UART bridge; reconnects if the board re-enumerates."""
     def __init__(self, logpath):
-        self.log = open(logpath, 'ab', buffering=0); self.fd = None; self.buf = b''
+        self.log = open(logpath, 'ab', buffering=0); self.fd = None; self.ser = None; self.buf = b''
 
     def _open(self):
-        for port in sorted(glob.glob(SERIAL_GLOB)):
+        if IS_WINDOWS:
+            try:
+                import serial as pyserial
+            except ImportError:
+                return False
+            for port in serial_ports():
+                try:
+                    self.ser = pyserial.Serial(port, 115200, timeout=0, write_timeout=0)
+                    self.log.write(f"\n==== dualboot serial open {port} {time.ctime()} ====\n".encode())
+                    return True
+                except Exception:
+                    self.ser = None
+            return False
+        for port in serial_ports():
             try:
                 fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                 a = termios.tcgetattr(fd)
@@ -193,10 +381,24 @@ class Serial:
         return False
 
     def available(self):
-        return bool(glob.glob(SERIAL_GLOB))
+        return bool(serial_ports())
 
     def pump(self, secs=1.0):
         """Read for up to secs; returns the new bytes."""
+        if IS_WINDOWS:
+            if self.ser is None and not self._open():
+                time.sleep(secs); return b''
+            try:
+                self.ser.timeout = secs
+                d = self.ser.read(65536)
+                if d:
+                    self.log.write(d); self.buf += d
+                    return d
+            except Exception:
+                try: self.ser.close()
+                except Exception: pass
+                self.ser = None
+            return b''
         if self.fd is None and not self._open():
             time.sleep(secs); return b''
         try:
@@ -228,20 +430,48 @@ class Serial:
 # ----------------------------------------------------------------------------------------------- ssh
 SSH_PORT = int(os.environ.get('OSB_SSH_PORT', '2222'))
 
+def _port_open(host, port, timeout=0.2):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
 class SSH:
+    _forwards = {}
+
     def __init__(self, ws, udid):
         self.ws, self.udid = ws, udid
         self.key = ws.p('out/osb_ssh/id_ed25519')
 
     def _iproxy(self):
-        if subprocess.run(['pgrep', '-f', f'iproxy -u {self.udid} {SSH_PORT} 22'], capture_output=True).returncode:
-            subprocess.run(['pkill', '-f', f'iproxy.* {SSH_PORT} 22'], capture_output=True)
-            subprocess.Popen(['iproxy', '-u', self.udid, str(SSH_PORT), '22'],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(1)
+        if IS_MACOS and shutil.which('iproxy'):
+            if subprocess.run(['pgrep', '-f', f'iproxy -u {self.udid} {SSH_PORT} 22'], capture_output=True).returncode:
+                subprocess.run(['pkill', '-f', f'iproxy.* {SSH_PORT} 22'], capture_output=True)
+                subprocess.Popen(['iproxy', '-u', self.udid, str(SSH_PORT), '22'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(1)
+            return
+        key = (self.udid, SSH_PORT)
+        p = SSH._forwards.get(key)
+        if p is not None and p.poll() is None:
+            return
+        if _port_open('127.0.0.1', SSH_PORT):
+            return
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        SSH._forwards[key] = subprocess.Popen(
+            pymd3_cmd('usbmux', 'forward', '--udid', self.udid, str(SSH_PORT), '22'),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        for _ in range(60):
+            if _port_open('127.0.0.1', SSH_PORT):
+                return
+            if SSH._forwards[key].poll() is not None:
+                return
+            time.sleep(0.2)
 
     def _base(self):
-        return ['-i', self.key, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+        null = 'NUL' if IS_WINDOWS else '/dev/null'
+        return ['-i', self.key, '-o', 'StrictHostKeyChecking=no', '-o', f'UserKnownHostsFile={null}',
                 '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=15']
 
     def run(self, cmd, check=True, timeout=600):
@@ -265,14 +495,46 @@ class SSH:
             time.sleep(5)
         return False
 
+def _pymd3_json(*args):
+    r = subprocess.run(pymd3_cmd(*args), capture_output=True, text=True)
+    if r.returncode:
+        return []
+    try:
+        d = json.loads(r.stdout or '[]')
+    except ValueError:
+        return []
+    return d if isinstance(d, list) else [d]
+
+def usbmux_udids(usb_only=True):
+    return [str(x) for x in _pymd3_json('usbmux', 'list', *(['--usb'] if usb_only else []), '--simple')]
+
+def usbmux_info(usb_only=True):
+    return [x for x in _pymd3_json('usbmux', 'list', *(['--usb'] if usb_only else [])) if isinstance(x, dict)]
+
 def device_udid(ecid):
     """usbmuxd UDID for this ECID (A12+: <CPID 8 hex>-<ECID 16 hex>)."""
-    r = subprocess.run(['idevice_id', '-l'], capture_output=True, text=True)
     e = ecid.lower().replace('0x', '').zfill(16)
-    for l in r.stdout.split():
-        if l.lower().endswith(e):
-            return l
-    return None
+    if not IS_WINDOWS and shutil.which('idevice_id'):
+        r = subprocess.run(['idevice_id', '-l'], capture_output=True, text=True)
+        for l in r.stdout.split():
+            if l.lower().endswith(e):
+                return l
+    return next((u for u in usbmux_udids() if u.lower().endswith(e)), None)
+
+def pair_device(udid, timeout=None):
+    if not IS_WINDOWS and shutil.which('idevicepair'):
+        v = subprocess.run(['idevicepair', '-u', udid, 'validate'], capture_output=True, text=True)
+        if v.returncode == 0:
+            return True, 'SUCCESS'
+        r = subprocess.run(['idevicepair', '-u', udid, 'pair'], capture_output=True, text=True, timeout=timeout)
+        out = (r.stdout or '') + (r.stderr or '')
+        return r.returncode == 0 or 'SUCCESS' in out, out
+    try:
+        r = subprocess.run(pymd3_cmd('lockdown', 'info', '--udid', udid), capture_output=True, text=True,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f'no answer after {timeout}s - was the Trust prompt accepted on the iPhone?'
+    return r.returncode == 0, (r.stdout or '') + (r.stderr or '')
 
 # ----------------------------------------------------------------------------------------------- serial (file)
 class SerialFileTail:

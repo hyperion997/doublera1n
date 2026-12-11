@@ -6,17 +6,15 @@ Uses pymobiledevice3's TSS client (https://github.com/doronz88/pymobiledevice3).
 
 Usage: get_apticket.py BuildManifest.plist out.im4m [--behavior Update|Erase] [--board d421ap]
 """
-import argparse, asyncio, plistlib, re, subprocess, sys
+import argparse, asyncio, os, plistlib, sys
 from pymobiledevice3.restore.tss import TSSRequest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common
 
 KEYS = ["UniqueBuildID", "Ap,OSLongVersion", "Ap,OSReleaseType", "Ap,ProductType", "Ap,SDKPlatform",
         "Ap,SikaFuse", "Ap,Target", "Ap,TargetType", "ApBoardID", "ApChipID", "ApSecurityDomain",
         "Ap,ProductMarketingVersion"]
-
-def irecv_query():
-    out = subprocess.run(["irecovery", "-q"], capture_output=True, text=True).stdout
-    q = dict(re.findall(r"^(\w+): (.*)$", out, re.M))
-    return q
 
 def to_int(v): return int(v, 16) if isinstance(v, str) and v.startswith("0x") else v
 
@@ -35,7 +33,11 @@ async def main():
     if not ids: sys.exit("no identity")
     ident = ids[0]
     print("identity:", ident["Info"]["Variant"])
-    q = irecv_query()
+    q = common.irec_query()
+    if not q:
+        sys.exit("no device in DFU/Recovery mode (check USB, libusb/WinUSB and pymobiledevice3)")
+    if "NONC" not in q or "SNON" not in q:
+        sys.exit(f"the device did not report its nonces (MODE={q.get('MODE')}) - connect it in Recovery/DFU mode")
     print("device:", q.get("ECID"), q.get("MODE"), "NONC", q.get("NONC"), "SNON", q.get("SNON"))
     params = {
         "ApECID": int(q["ECID"], 16),

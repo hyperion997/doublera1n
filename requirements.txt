@@ -1,3 +1,4 @@
 pyimg4>=0.8
 pyusb>=1.2
 pymobiledevice3
+pyserial>=3.5

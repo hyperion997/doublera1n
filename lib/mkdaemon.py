@@ -3,10 +3,13 @@
    apply the userland patch records (lib/patchfinder) -> re-sign ad-hoc with the ORIGINAL identifier + entitlements ->
    job plist = the daemon's launchd-cache entry with Program/ProgramArguments[0] -> /var/jb copy.
    Usage: mkdaemon.py <name> <device path> [--weak-dylib <path-on-device>]...
-   out: $OSB_WORK/daemons/<name> (binary), $OSB_WORK/daemons/<label>.plist"""
-import os, plistlib, struct, subprocess, sys
+   out: $OSB_WORK/daemons/<name> (binary), $OSB_WORK/daemons/<label>.plist
+
+   Signing is pure Python (lib/codesign.py), so this runs on Windows too.  `codesign` is only a fallback for reading
+   the stock XML entitlements when a daemon has neither an XML nor a DER entitlement slot."""
+import os, plistlib, shutil, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); JB = os.path.dirname(HERE)
-sys.path.insert(0, JB); sys.path.insert(0, HERE); import kpf, osbcfg
+sys.path.insert(0, JB); sys.path.insert(0, HERE); import codesign, kpf, macho, osbcfg
 ROOTFS = osbcfg.ROOTFS
 OUT = osbcfg.work('daemons'); os.makedirs(OUT, exist_ok=True)
 
@@ -16,40 +19,49 @@ def sh(*a):
     return r.stdout + r.stderr
 
 def sig_blobs(path):
-    """{slot: blob} of the embedded code signature (thin Mach-O, or the arm64e slice of a fat one)."""
-    b = open(path, 'rb').read(); base = 0
-    if struct.unpack_from('>I', b)[0] == 0xcafebabe:
-        n = struct.unpack_from('>I', b, 4)[0]
-        sl = [struct.unpack_from('>IIIII', b, 8 + 20 * i) for i in range(n)]
-        base = next((o for ct, st, o, _, _ in sl if ct == 0x0100000c and st & 0xffffff == 2), sl[0][2])
-    if struct.unpack_from('<I', b, base)[0] != 0xfeedfacf: return {}
-    ncmds = struct.unpack_from('<I', b, base + 16)[0]; off = base + 32; sig = None
+    """{slot: blob} of the embedded code signature (the arm64e slice when the image is fat)."""
+    try:
+        _, _, b = macho.select_slice(path)               # same slice the phone loads and we re-sign
+    except macho.MachOError as e:
+        sys.exit(f"!! {path} is not a Mach-O image: {e}")
+    if struct.unpack_from('<I', b)[0] != 0xfeedfacf: return {}
+    ncmds = struct.unpack_from('<I', b, 16)[0]; off = 32; sig = None
     for _ in range(ncmds):
         cmd, size = struct.unpack_from('<II', b, off)
         if cmd == 0x1d: sig = struct.unpack_from('<I', b, off + 8)[0]          # LC_CODE_SIGNATURE dataoff
         off += size
     if sig is None: return {}
-    so = base + sig; out = {}
-    for i in range(struct.unpack_from('>I', b, so + 8)[0]):
-        slot, bo = struct.unpack_from('>II', b, so + 12 + 8 * i)
-        out[slot] = b[so + bo:so + bo + struct.unpack_from('>I', b, so + bo + 4)[0]]
+    out = {}
+    for i in range(struct.unpack_from('>I', b, sig + 8)[0]):
+        slot, bo = struct.unpack_from('>II', b, sig + 12 + 8 * i)
+        out[slot] = b[sig + bo:sig + bo + struct.unpack_from('>I', b, sig + bo + 4)[0]]
     return out
 
 def stock_entitlements(stock, blobs):
-    """XML entitlements of the Apple-signed original, as bytes, read from its signature (slot 5, 0xfade7171).
-    `codesign -d --entitlements` is only a fallback (DER-only signature): its output differs between macOS versions
-    (macOS 15 put nothing parsable on stdout for iOS 27 daemons -> ldid: "_assert(): plist != NULL")."""
+    """Entitlements of the Apple-signed original, as XML bytes.
+
+    Prefer the XML slot (5, 0xfade7171).  iOS 27 daemons can carry only the DER form (slot 7, 0xfade7172), which
+    lib/codesign.py can decode without macOS.  `codesign -d --entitlements` is the last resort; its output differs
+    between macOS versions (macOS 15 put nothing parsable on stdout for iOS 27 daemons -> ldid: "plist != NULL")."""
     x = blobs.get(5)
     if x and x[:4] == b'\xfa\xde\x71\x71':
         xml = x[8:].rstrip(b'\0')
+    elif 7 in blobs and blobs[7][:4] == b'\xfa\xde\x71\x72':
+        try:
+            ents = codesign.decode_der_entitlements(blobs[7][8:])
+        except codesign.SigningError as e:
+            sys.exit(f"!! cannot decode the DER entitlements of {stock}: {e}")
+        xml = plistlib.dumps(ents, fmt=plistlib.FMT_XML)
     else:
-        r = subprocess.run(['codesign', '-d', '--entitlements', '-', '--xml', stock], capture_output=True)
-        xml = r.stdout.strip()
-        xml = xml[:xml.rindex(b'</plist>') + 8] if b'</plist>' in xml else b''
-        if not xml:
-            if 7 in blobs: sys.exit(f"!! cannot read the entitlements of {stock} (DER only, codesign gave none)")
+        if not shutil.which('codesign'):
             xml = b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>'
-    plistlib.loads(xml)                                  # must parse: ldid asserts on anything else
+        else:
+            r = subprocess.run(['codesign', '-d', '--entitlements', '-', '--xml', stock], capture_output=True)
+            xml = r.stdout.strip()
+            xml = xml[:xml.rindex(b'</plist>') + 8] if b'</plist>' in xml else b''
+            if not xml:
+                xml = b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>'
+    plistlib.loads(xml)                                  # must parse: the signer embeds it verbatim
     return xml
 
 def identifier(stock, blobs):
@@ -57,6 +69,8 @@ def identifier(stock, blobs):
     if cd and cd[:4] == b'\xfa\xde\x0c\x02':
         io = struct.unpack_from('>I', cd, 20)[0]
         return cd[io:cd.index(b'\0', io)].decode()
+    if not shutil.which('codesign'):
+        sys.exit(f"!! {stock} has no CodeDirectory and codesign is unavailable")
     return [l.split('=', 1)[1] for l in sh('codesign', '-dvvv', stock).splitlines() if l.startswith('Identifier=')][0]
 
 def main():
@@ -88,9 +102,8 @@ def main():
         plistlib.dump(e, open(ents, 'wb'), fmt=plistlib.FMT_XML)
         print(f"{name}: + entitlements {sorted(extra)}")
     ident = identifier(stock, blobs)
-    sh('ldid', f'-S{ents}', f'-I{ident}', out)
-    cd = [l.split('=', 1)[1] for l in sh('codesign', '-dvvv', *osbcfg.arm64e_arch(out), out).splitlines()
-          if l.startswith('CDHash=')][0]
+    codesign.sign_file(out, ident, ents)
+    cd = macho.cdhash(out).hex()
     # job plist from the launchd cache
     cache = plistlib.load(open(os.path.join(ROOTFS, 'System/Library/xpc/launchd.plist'), 'rb'))
     jobs = [(k, j) for k, j in cache['LaunchDaemons'].items()

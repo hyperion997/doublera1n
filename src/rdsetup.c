@@ -249,20 +249,7 @@ static int do_remove(void) {
         if (named_role[0] && strcmp(named_role, "0") && strcmp(named_role, "-")) { say("%s has APFS role %s - refusing", VOLNAME, named_role); return -1; }
         if (!strcmp(bsd, sys_bsd) || !strcmp(bsd, pre_bsd)) { say("%s resolves to a stock volume - refusing", VOLNAME); return -1; }
     }
-    /* our Preboot files (shared with stock iOS: only the directory the tool created) */
-    if (pre_count == 1) {
-        char predev[80]; snprintf(predev, sizeof predev, "/dev/%s", pre_bsd);
-        const char *m3[] = { "/sbin/mount_apfs", predev, "/mnt3", NULL };
-        if (run(m3) == 0) {
-            struct stat sb;
-            if (stat("/mnt3/Cryptexes/ob", &sb) == 0) {
-                int r = removefile("/mnt3/Cryptexes/ob", NULL, REMOVEFILE_RECURSIVE);
-                say("removefile Preboot:/Cryptexes/ob -> %d (%s)", r, r ? strerror(errno) : "ok");
-            } else say("Preboot:/Cryptexes/ob not present");
-            sync();
-            say("unmount /mnt3 -> %d", unmount("/mnt3", 0));
-        } else say("cannot mount Preboot - its ob directory stays (harmless for stock iOS)");
-    }
+
     if (named == 1) {
         void *h = dlopen("/System/Library/PrivateFrameworks/APFS.framework/APFS", RTLD_NOW);
         int (*del)(const char *) = h ? (int (*)(const char *))dlsym(h, "APFSVolumeDelete") : NULL;
@@ -275,6 +262,20 @@ static int do_remove(void) {
         say("APFS volumes after:");
         list_volumes(bsd, sizeof bsd, &named);
         if (named) { say("%s still listed", VOLNAME); return -1; }
+    }
+
+    if (pre_count == 1) {
+        char predev[80]; snprintf(predev, sizeof predev, "/dev/%s", pre_bsd);
+        const char *m3[] = { "/sbin/mount_apfs", predev, "/mnt3", NULL };
+        if (run(m3) == 0) {
+            struct stat sb;
+            if (stat("/mnt3/Cryptexes/ob", &sb) == 0) {
+                int r = removefile("/mnt3/Cryptexes/ob", NULL, REMOVEFILE_RECURSIVE);
+                say("removefile Preboot:/Cryptexes/ob -> %d (%s)", r, r ? strerror(errno) : "ok");
+            } else say("Preboot:/Cryptexes/ob not present");
+            sync();
+            say("unmount /mnt3 -> %d", unmount("/mnt3", 0));
+        } else say("cannot mount Preboot - its ob directory stays (harmless for stock iOS)");
     }
     return 0;
 }
@@ -324,7 +325,8 @@ static int do_install(void) {
             say("unmount /mnt3 -> %d", unmount("/mnt3", 0));
         }
     }
-    int fd = open(fresh ? "/mnt2/dualboot-setup.log" : "/mnt2/dualboot-fetch.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+    int fd = open(fresh && cr == 0 ? "/mnt2/dualboot-setup.log" : "/mnt2/dualboot-fetch.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { write(fd, logbuf, loglen); close(fd); }
     sync();
     say("unmount /mnt2 -> %d", unmount("/mnt2", 0));

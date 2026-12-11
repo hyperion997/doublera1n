@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Add an LC_LOAD_WEAK_DYLIB to a thin 64-bit Mach-O using the header slack before the first section.
-   Usage: insert_dylib.py in out /path/to/lib.dylib     (re-sign afterwards: ldid -S<ents> -I<id>)"""
+   Usage: insert_dylib.py in out /path/to/lib.dylib     (re-sign afterwards: lib/codesign.py, i.e.
+   codesign.sign_file(out, identifier, entitlements))"""
 import struct, sys
 src, dst, path = sys.argv[1:4]
 d = bytearray(open(src, 'rb').read())
