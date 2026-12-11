@@ -19,7 +19,7 @@ version. A profile made here starts as "tested": false.
 usage: mkprofile.py --ipsw <X.ipsw | extracted dir> --board d421ap [--rootfs DIR] [--out DIR] [--force]
        mkprofile.py --userland <profile dir> --rootfs DIR      (fill the daemon records later)
 """
-import argparse, hashlib, json, os, plistlib, shutil, subprocess, sys, tempfile, time, zipfile
+import argparse, hashlib, json, os, plistlib, shutil, sys, tempfile, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -140,7 +140,6 @@ def generate(src, board, out_root, rootfs=None, force=False):
         put('kernel-osb.json', kpatchfind.osb_set(kc))
         for n in EMPTY: put(n, [])
         shutil.copy2(os.path.join(ROOT, 'profiles/_common/lockdownd.ents-add.plist'), tmpdir)
-        info = fw.ident['Info']
         prof = {
             'board': board, 'product_types': BOARD_PRODUCTS.get(board, fw.manifest.get('SupportedProductTypes', [])),
             'cpid': fw.ident.get('ApChipID', ''), 'bdid': fw.ident.get('ApBoardID', ''),

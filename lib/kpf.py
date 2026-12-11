@@ -133,7 +133,7 @@ def bl_target(insn, pc):
 def find_hook_site(d):
     """LDP X2,X1,[SP,#imm] ; MOV W0,#3 ; BL prepare_and_jump   (unique)"""
     sites = []
-    for off in range(0, TEXT_END, 4):
+    for off in range(4, TEXT_END - 4, 4):
         if u32(d, off) == 0x52800060 and u32(d, off + 4) >> 26 == 0b100101:
             p = u32(d, off - 4)
             if p & 0xFFC07FFF == 0xA94007E2:  # LDP X2, X1, [SP, #imm]
@@ -268,7 +268,9 @@ def install_slot(d, log, raw, words, anchor, slot_index, find_all, adrp_add_refs
     rec_at = alloc(len(rec), 8); code_at = alloc(len(code), 16)
     for ph, val in ((0x1111111111111111, BASE + rec_at), (0x2222222222222222, BASE + printf),
                     (0x4444444444444444, BASE + fmt)):
-        i = code.find(struct.pack('<Q', ph)); code[i:i + 8] = struct.pack('<Q', val)
+        i = code.find(struct.pack('<Q', ph))
+        if i < 0: raise SystemExit(f"{src}: placeholder {ph:#018x} missing")
+        code[i:i + 8] = struct.pack('<Q', val)
     d[code_at:code_at + len(code)] = code
     d[rec_at:rec_at + len(rec)] = rec
     rel = (code_at - site) >> 2
@@ -286,7 +288,9 @@ def install_exc(d, log, find_all, adrp_add_refs, regions, src="exc_hook.S"):
     printf = find_printf(d, find_all, adrp_add_refs)
     fmt = [s for s in find_all(d, b"%llx:%d\n\0") if d[s - 1] == 0][0]
     for ph, val in ((0x2222222222222222, BASE + printf), (0x4444444444444444, BASE + fmt)):
-        i = code.find(struct.pack('<Q', ph)); code[i:i + 8] = struct.pack('<Q', val)
+        i = code.find(struct.pack('<Q', ph))
+        if i < 0: raise SystemExit(f"{src}: placeholder {ph:#018x} missing")
+        code[i:i + 8] = struct.pack('<Q', val)
     at = None
     for r in regions:
         s = (r[0] + 15) & ~15
@@ -335,6 +339,7 @@ def install_svc(d, log, regions, number=9, src="svc_copy.S"):
         if s + len(code) <= r[1]: at = s; r[0] = s + len(code); break
     if at is None: raise SystemExit("no space for svc stub")
     mk = code.find(struct.pack('<I', 0xD4224680))
+    if mk < 0 or mk % 4: raise SystemExit(f"{src}: return marker missing")
     code[mk:mk + 4] = struct.pack('<I', 0x14000000 | (((ret - (at + mk)) >> 2) & 0x3FFFFFF))
     d[at:at + len(code)] = code
     struct.pack_into('<i', d, jpt + 4 * number, at - base)
@@ -362,7 +367,8 @@ def install_svc_handler(d, log, number=16, src="svc_copy.S"):
     fn = blk + 8 + (rel << 2)
     # function size: up to the next PACIBSP
     end = fn + 4
-    while u32(d, end) != 0xD503237F: end += 4
+    while end < TEXT_END and u32(d, end) != 0xD503237F: end += 4
+    if end >= TEXT_END: raise SystemExit(f"handler 0x{fn:x}: end not found")
     code = assemble(src)
     # make sure nothing else branches into the bytes we overwrite (shared epilogues past them are fine)
     for o in range(0, TEXT_END, 4):

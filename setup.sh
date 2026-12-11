@@ -43,9 +43,11 @@ echo "   ${G}✓${N} libusb"
 IPSW_MIN=3.1.700
 command -v ipsw >/dev/null 2>&1 || brew install blacktop/tap/ipsw || fail "brew install blacktop/tap/ipsw"
 iv=$(ipsw version 2>/dev/null | sed -n 's/^Version: *\([0-9.]*\).*/\1/p')
+[ -n "$iv" ] || fail "could not determine the installed ipsw version (check: ipsw version)"
 if [ "$(printf '%s\n%s\n' "$IPSW_MIN" "$iv" | sort -V | head -1)" != "$IPSW_MIN" ]; then
     brew upgrade blacktop/tap/ipsw || fail "ipsw $iv is older than $IPSW_MIN: brew upgrade blacktop/tap/ipsw"
     iv=$(ipsw version 2>/dev/null | sed -n 's/^Version: *\([0-9.]*\).*/\1/p')
+    [ -n "$iv" ] || fail "could not determine the upgraded ipsw version (check: ipsw version)"
 fi
 echo "   ${G}✓${N} ipsw $iv"
 

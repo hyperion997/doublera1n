@@ -21,7 +21,7 @@ Patch sets
 
 usage: kpatchfind.py <kernelcache raw or IM4P> {ramdisk|osb} [-o out.json]
 """
-import json, os, struct, sys
+import json, struct, sys
 
 # ------------------------------------------------------------------------------------------------ Mach-O
 LC_SEGMENT_64 = 0x19

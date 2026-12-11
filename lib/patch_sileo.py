@@ -138,8 +138,9 @@ def main():
                 open(dst, 'wb').write(src.extractfile(m).read()); os.chmod(dst, m.mode & 0o777)
             elif m.issym():
                 os.makedirs(os.path.dirname(dst), exist_ok=True); os.symlink(m.linkname, dst)
-        if not members[[m.name for m in members].index(APP_PREFIX + '/giveMeRoot')].mode & 0o4000:
-            die("giveMeRoot is not setuid in the deb; refusing")
+        gm = next((m for m in members if m.name == APP_PREFIX + '/giveMeRoot'), None)
+        if gm is None: die("giveMeRoot not found in the deb; refusing")
+        if not (gm.mode & 0o4000): die("giveMeRoot is not setuid in the deb; refusing")
         patch_binary(os.path.join(app, 'Sileo'))
         sign(app, ldid)
         tmp = a.out + '.new'

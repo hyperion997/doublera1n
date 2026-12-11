@@ -12,7 +12,7 @@
              xart/update/hardware volumes (shared with the stock OS) mounted read-only; baseband stays rw
   SEP.img4   real rsep (iBoot TZ setup needs it loaded; the kernel no longer talks to it)
 Nothing here writes to the device; boot_chain.py --osb sends it."""
-import json, os, shutil, struct, subprocess, sys
+import os, shutil, struct, subprocess, sys
 from pyimg4 import IM4P, IM4M, IMG4, IM4PData, Compression
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -92,7 +92,7 @@ def main():
     print('\n'.join('    ' + l for l in r.stdout.strip().splitlines()))
     if r.returncode: sys.exit(r.stderr)
     sign(IM4P(fourcc='rdtr', payload=open(dst, 'rb').read()), 'DeviceTree.img4')
-    print(f"  DeviceTree.img4    fourcc=rdtr")
+    print("  DeviceTree.img4    fourcc=rdtr")
 
 if __name__ == '__main__':
     main()

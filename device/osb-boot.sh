@@ -28,7 +28,7 @@ else
 fi
 first=(com.apple.securityd com.apple.mobileactivationd)
 for l in $first; do (( ${cached[(Ie)$l]} )) && continue; [ -f $J/$l.plist ] && jbjob $J/$l.plist; done
-for p in $J/*.plist; do l=${${p:t}%.plist}; (( ${first[(Ie)$l]} || ${cached[(Ie)$l]} )) || jbjob $p; done
+for p in $J/*.plist(N); do l=${${p:t}%.plist}; (( ${first[(Ie)$l]} || ${cached[(Ie)$l]} )) || jbjob $p; done
 # rootless icons: sandbox read token for /private/var/jb consumed by systemhook in iconservicesagent
 sbextissue
 # demand-launched agents whose MachService port is only created on first launch after a re-bootstrap

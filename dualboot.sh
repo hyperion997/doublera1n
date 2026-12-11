@@ -113,6 +113,7 @@ choose_version() {
     labels+=("Detect from the iPhone running iOS (USB)" "From an IPSW file ..." "Back")
     menu "Select the iOS version INSTALLED on the iPhone (2nd Data must match it)" "${labels[@]}"
     local i=$MENU_INDEX n=${#builds[@]}
+    [ "$i" -ge 0 ] || return
     if [ "$i" -lt "$n" ]; then run_cmd select --build "${builds[$i]}"
     elif [ "$i" -eq "$n" ]; then run_cmd select --auto
     elif [ "$i" -eq $((n + 1)) ]; then
@@ -153,7 +154,7 @@ menu() {
         elif [ -z "$key" ]; then
             break
         elif [ "$key" = "q" ] || [ "$key" = "Q" ]; then
-            cur=$((n - 1)); break
+            cur=-1; break
         elif [[ "$key" =~ [1-9] ]] && [ "$key" -le "$n" ]; then
             cur=$((key - 1)); break
         fi
@@ -217,6 +218,7 @@ os2_choose_build() {
     labels+=("From an IPSW file ..." "Back")
     menu "Which iOS for the 2nd iOS? (any iOS 27.x; it gets its own System + Data volumes)" "${labels[@]}"
     local i=$MENU_INDEX n=${#builds[@]}
+    [ "$i" -ge 0 ] || return
     if [ "$i" -lt "$n" ]; then run_cmd os2 install --build "${builds[$i]}"
     elif [ "$i" -eq "$n" ]; then
         header; read -rp "  Path to the .ipsw: " p
@@ -247,6 +249,7 @@ while true; do
         "More ..." \
         "Quit"
     case $MENU_INDEX in
+        -1) clear; exit 0 ;;
         0) run_cmd ;;
         1) header; "$PY" dualboot.py ssh; pause ;;
         2) run_cmd provision ;;
