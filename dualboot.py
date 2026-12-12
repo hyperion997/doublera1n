@@ -794,9 +794,10 @@ def prepare_iboot(ws):
     m = plistlib.load(open(os.path.join(ipsw, 'BuildManifest.plist'), 'rb'))
     ident = [b for b in m['BuildIdentities'] if b['Info'].get('DeviceClass', '').lower() == ws.profile['board']
              and b['Info'].get('RestoreBehavior') == 'Erase'][0]
-    # cache marker: a borrowed chain (24B156) must not reuse the profile build's (24B119) patched iBoots
+    # cache marker: a borrowed chain (24B156) must not reuse the profile build's (24B119) patched iBoots;
+    # the revision suffix forces existing output to be re-patched when a patch is added or changed
     marker = ws.p('out/iBoot.chain-build')
-    want = ws.state.get('chain_build') or ws.profile['build']
+    want = (ws.state.get('chain_build') or ws.profile['build']) + '/p2'
     force = not (os.path.exists(marker) and open(marker).read().strip() == want)
     if force:
         for out in ('iBoot.min.raw', 'iBoot.osb.raw'):

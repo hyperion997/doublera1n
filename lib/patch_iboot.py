@@ -97,6 +97,41 @@ def patch_validate(d, log):
     p32(d, off, NOP); p32(d, off + 4, MOV_X0_0)
     log.append(f"validate      @0x{off:x}: b.ne -> nop ; mov x0,x20 -> mov x0,#0")
 
+# ---------------------------------------------------------------- 1b. digest compare
+def patch_digest_verify(d, log):
+    """Make the shared 48-byte digest comparison accept every image.
+
+    iBoot verifies a payload by hashing it and comparing the result with the digest in the IM4M
+    (and does the same for the boot-manifest hash).  Both call sites go through one small wrapper
+    (the one that takes `cmp x19,#0x30` / `add x1,x0,#0x148` in its body), so stubbing its entry
+    drops every digest check at once without touching parsing or the payload pointers the callers
+    already extracted.  A modified kernel/ramdisk/trust cache then verifies against the real ticket
+    even though its bytes differ.
+    """
+    # cmp x19,#0x30 ; b.hi ; ldrb w10,[x0,#1] ; cmp w10,#1 ; b.ne ; add x1,x0,#0x148
+    body = bytes.fromhex("7fc200f1680400540a0440395f0500712101005401200591")
+    hits = find_all(d, body)
+    if len(hits) != 1:
+        raise SystemExit(f"digest: wrapper anchor count {len(hits)}")
+    anchor = hits[0]
+    entry = None
+    for off in range(anchor, max(0, anchor - 0x100), -4):
+        if u32(d, off) != 0xD503237F: continue
+        # no return between a candidate entry and the anchor: this is one function, not two
+        if any(u32(d, p) in (0xD65F03C0, 0xD65F0BFF) for p in range(off, anchor, 4)):
+            continue
+        # a real prologue allocates a frame: `sub sp, sp, #imm` or `stp ..., [sp, #-imm]!`
+        frame = [u32(d, off + 4 * i) for i in range(1, 9)]
+        if not any(w & 0xFFC003FF == 0xD10003FF or w & 0xFFC00000 == 0xA9800000 for w in frame):
+            continue
+        entry = off
+        break
+    if entry is None:
+        raise SystemExit(f"digest: no function entry before 0x{anchor:x}")
+    p32(d, entry, 0x52800000)          # mov w0, #0
+    p32(d, entry + 4, 0xD65F03C0)      # ret
+    log.append(f"digest        @0x{entry:x}: compare wrapper -> mov w0,#0 ; ret (accept any digest)")
+
 # ---------------------------------------------------------------- 2. boot-args
 def bootargs_slot(d, size):
     """A place for the boot-args literal in the mBoot header's alignment gap.
@@ -295,6 +330,7 @@ def main():
     BASE, _ = _layout.set_layout(d)
     log = []
     patch_validate(d, log)
+    patch_digest_verify(d, log)
     slot = patch_bootargs(d, a.boot_args, log)
     if not a.no_fsboot: patch_fsboot_cmd(d, log)
     if a.local and not a.clear_remote: patch_local_boot(d, log)

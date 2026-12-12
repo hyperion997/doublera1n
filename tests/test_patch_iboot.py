@@ -104,5 +104,40 @@ class BootArgsSlot(unittest.TestCase):
                 self.assertTrue(lo <= slot < hi)
 
 
+class DigestVerify(unittest.TestCase):
+    BODY = bytes.fromhex("7fc200f1680400540a0440395f0500712101005401200591")
+
+    def make(self):
+        d = bytearray(b'\0' * 0x4000)
+        entry, body = 0x1000, 0x1050
+        struct.pack_into('<I', d, entry - 4, 0xD65F03C0)   # ret before the function
+        struct.pack_into('<I', d, entry, 0xD503237F)       # pacibsp
+        struct.pack_into('<I', d, entry + 4, 0xD101C3FF)   # sub sp, sp, #0x70
+        d[body:body + len(self.BODY)] = self.BODY
+        return d, entry
+
+    def test_stubs_the_shared_compare(self):
+        d, entry = self.make()
+        log = []
+        patch_iboot.patch_digest_verify(d, log)
+        self.assertEqual(struct.unpack_from('<I', d, entry)[0], 0x52800000)   # mov w0, #0
+        self.assertEqual(struct.unpack_from('<I', d, entry + 4)[0], 0xD65F03C0)  # ret
+        self.assertIn('accept any digest', log[0])
+
+    def test_a_bare_pacibsp_is_not_a_function_entry(self):
+        # 24B156's 0x118c10 is preceded by a mov/branch stub; only a prologue that allocates a frame
+        # belongs to the wrapper, otherwise the patch lands in the middle of the previous function.
+        d, entry = self.make()
+        struct.pack_into('<I', d, 0x1080, 0xD503237F)       # pacibsp with no frame
+        patch_iboot.patch_digest_verify(d, [])
+        self.assertEqual(struct.unpack_from('<I', d, 0x1080)[0], 0xD503237F)
+        self.assertEqual(struct.unpack_from('<I', d, entry)[0], 0x52800000)
+
+    def test_missing_anchor_fails_loudly(self):
+        d = bytearray(b'\0' * 0x4000)
+        with self.assertRaises(SystemExit):
+            patch_iboot.patch_digest_verify(d, [])
+
+
 if __name__ == '__main__':
     unittest.main()
