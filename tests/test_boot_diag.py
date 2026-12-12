@@ -75,5 +75,30 @@ class NoUartSource(unittest.TestCase):
             self.assertTrue(os.path.exists(log))
 
 
+class Nonce(unittest.TestCase):
+    def test_bare_hex_is_the_nonce(self):
+        self.assertEqual(common.parse_nonce('a94c70cb'), bytes.fromhex('a94c70cb'))
+
+    def test_0x_prefix_and_case_are_accepted(self):
+        self.assertEqual(common.parse_nonce(' 0XA94C70cb '), bytes.fromhex('a94c70cb'))
+
+    def test_bad_length_or_characters_are_refused(self):
+        for bad in ('0x', 'abc', 'zz', ''):
+            with self.assertRaises(ValueError):
+                common.parse_nonce(bad, 'ApNonce')
+
+
+class SerialAvailability(unittest.TestCase):
+    def test_available_means_the_port_opens(self):
+        # a port another program holds would otherwise pass a `serial_ports()` test and read nothing
+        with tempfile.TemporaryDirectory() as tmp:
+            ser = common.Serial(os.path.join(tmp, 'uart.log'))
+            with mock.patch.object(ser, '_open', return_value=False):
+                self.assertFalse(ser.available())
+            with mock.patch.object(ser, '_open', return_value=True):
+                self.assertTrue(ser.available())
+            ser.close()
+
+
 if __name__ == '__main__':
     unittest.main()

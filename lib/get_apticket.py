@@ -39,10 +39,15 @@ async def main():
     if "NONC" not in q or "SNON" not in q:
         sys.exit(f"the device did not report its nonces (MODE={q.get('MODE')}) - connect it in Recovery/DFU mode")
     print("device:", q.get("ECID"), q.get("MODE"), "NONC", q.get("NONC"), "SNON", q.get("SNON"))
+    try:
+        ap_nonce = common.parse_nonce(q["NONC"], 'ApNonce')
+        sep_nonce = common.parse_nonce(q["SNON"], 'SepNonce')
+    except ValueError as e:
+        sys.exit(f"device nonce: {e}")
     params = {
         "ApECID": int(q["ECID"], 16),
-        "ApNonce": bytes.fromhex(q["NONC"]),
-        "ApSepNonce": bytes.fromhex(q["SNON"]),
+        "ApNonce": ap_nonce,
+        "ApSepNonce": sep_nonce,
         "ApProductionMode": True,
         "ApSecurityMode": True,
         "ApSupportsImg4": True,

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
@@ -469,6 +470,20 @@ class InstalledWorkspace(unittest.TestCase):
                  mock.patch.object(dualboot, 'Workspace', return_value=fake_ws):
                 self.assertIsNone(dualboot.installed_ws(q))          # not bootable yet
                 self.assertIs(dualboot.installed_ws(q, need_boot=False), fake_ws)
+
+
+class SetupLog(unittest.TestCase):
+    def test_a_missing_serial_log_is_reported_not_raised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = FakeWorkspace(tmp)
+            ws.ecid = '0012313e11e3c02e'
+            out = io.StringIO()
+            with mock.patch.object(dualboot, 'serial_source',
+                                   side_effect=OSError('cannot follow the UART log')), \
+                 redirect_stdout(out):
+                with self.assertRaises(SystemExit):
+                    dualboot.setup_boot(ws, 'install')
+            self.assertIn('DUALBOOT_SERIAL_LOG', out.getvalue())
 
 
 class NativeStream(unittest.TestCase):

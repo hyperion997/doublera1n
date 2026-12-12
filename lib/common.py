@@ -460,7 +460,11 @@ class Serial:
         return False
 
     def available(self):
-        return bool(serial_ports())
+        """True only when a port can actually be opened. A listed port that another program holds (or that
+        a missing driver rejects) used to count as available, and every pump then silently read nothing."""
+        if self.ser is not None or self.fd is not None:
+            return True
+        return self._open()
 
     def pump(self, secs=1.0):
         """Read for up to secs; returns the new bytes."""
@@ -704,6 +708,16 @@ class NullSerial:
     def close(self):
         try: self.log.close()
         except Exception: pass
+
+def parse_nonce(value, what='nonce'):
+    """Device nonce as bytes: irecovery prints it bare, but a 0x prefix or whitespace would otherwise raise
+    a bare ValueError from bytes.fromhex (or, worse, parse a shorter nonce)."""
+    s = str(value).strip()
+    if s[:2].lower() == '0x':
+        s = s[2:]
+    if not s or len(s) % 2 or any(c not in '0123456789abcdefABCDEF' for c in s):
+        raise ValueError(f"{what}: not a hex byte string (got {value!r})")
+    return bytes.fromhex(s)
 
 def serial_source(logpath):
     if os.environ.get('DUALBOOT_NO_UART') == '1':

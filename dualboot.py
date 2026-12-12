@@ -863,7 +863,10 @@ def setup_boot(ws, mode):
     from setup_usb import Relay, ramdisk_uses_relay
     stamp = time.strftime('%Y%m%d-%H%M%S')
     logpath = ws.p('logs', f'setup-{mode}-{stamp}.log')
-    ser = serial_source(logpath)
+    try:
+        ser = serial_source(logpath)
+    except OSError as e:                 # DUALBOOT_SERIAL_LOG points at a log that is not there
+        die(f"{e}\n    fix DUALBOOT_SERIAL_LOG (or unset it to read the board's own UART)")
     logpath = uart_log(ser, logpath)
     relay_log = ws.p('logs', f'setup-{mode}-relay-{stamp}.log')
     relay = (Relay(ws.ecid, mode, relay_log)
