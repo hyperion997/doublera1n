@@ -107,11 +107,14 @@ PLANS: Dict[str, Dict[str, List[Step]]] = {
 }
 
 # A typo in a plan table should fail at import, not halfway through a kernel scan.
+# Explicit raises rather than asserts so `python -O` cannot skip the check.
 for _plans in PLANS.values():
     for _plan in _plans.values():
         for _step in _plan:
-            assert callable(getattr(_step.module, _step.name, None)), _step.label
-            assert _step.name in _step.module.PREFIXES, _step.label
+            if not callable(getattr(_step.module, _step.name, None)):
+                raise RuntimeError(f'plan table: {_step.label} is not callable')
+            if _step.name not in _step.module.PREFIXES:
+                raise RuntimeError(f'plan table: {_step.label} has no PREFIXES entry')
 
 
 class NotImplementedFamilyError(Exception):

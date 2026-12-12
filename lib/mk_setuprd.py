@@ -129,8 +129,10 @@ def rewrite_ramdisk(raw, mode, relay=USBRELAY, ecid=None):
             volume = volumes[0]
             root = writer.entry_from_volume(volume, writer.ROOT_DIR_INO, '')
             _stage_tree(root, mode, relay, ecid)
-            spec = writer.VolumeSpec(name=volume.name, uuid=volume.sb.uuid,
-                                     role=volume.role, case_sensitive=True, root=root)
+            spec = writer.VolumeSpec(
+                name=volume.name, uuid=volume.sb.uuid, role=volume.role,
+                case_sensitive=not (volume.sb.incompatible_features & writer.APFS_INCOMPAT_CASE_INSENSITIVE),
+                root=root)
             writer.create_container(
                 out, size_bytes=container.nx.block_count * container.nx.block_size,
                 volume=spec, uuid=container.nx.uuid,

@@ -28,6 +28,11 @@ static const char *kWatchTarget = "/Applications/PosterBoard.app/PosterBoard";
 static const char *kWatchLog = "/private/var/mobile/pfwatch.log";
 static const char *kWatchLock = "/private/var/tmp/obpfwatch.lock";
 
+// The lock lives in world-writable /var/tmp: never follow a planted symlink.
+static int open_log(void) {
+    return open(kWatchLog, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
+}
+
 static pid_t posterboard_pid(void) {
     static pid_t highest_seen = 0;
     pid_t pids[4096] = {0};
@@ -57,7 +62,7 @@ static int ensure_repaired(pid_t pid) {
     snprintf(pid_string, sizeof(pid_string), "%d", pid);
     char *argv[] = {"pfwatch-probe", pid_string, "--ensure", NULL};
 
-    int output = open(kWatchLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int output = open_log();
     int saved_stdout = dup(STDOUT_FILENO);
     int saved_stderr = dup(STDERR_FILENO);
     if (output >= 0) {
@@ -80,21 +85,24 @@ static int ensure_repaired(pid_t pid) {
 }
 
 static void watch_log(pid_t target, int result) {
-    FILE *log = fopen(kWatchLog, "a");
-    if (!log) return;
+    int fd = open_log();
+    if (fd < 0) return;
+    FILE *log = fdopen(fd, "a");
+    if (!log) { close(fd); return; }
     fprintf(log, "[pfwatch] target %d ensure exit %d\n", target, result);
     fclose(log);
 }
 
 int main(void) {
-    int lock = open(kWatchLock, O_WRONLY | O_CREAT, 0644);
+    int lock = open(kWatchLock, O_WRONLY | O_CREAT | O_NOFOLLOW, 0644);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0) return 0;
 
-    FILE *log = fopen(kWatchLog, "a");
+    int lfd = open_log();
+    FILE *log = lfd >= 0 ? fdopen(lfd, "a") : NULL;
     if (log) {
         fprintf(log, "[pfwatch] pid %d started\n", getpid());
         fclose(log);
-    }
+    } else if (lfd >= 0) close(lfd);
 
     pid_t target = 0;
     BOOL repaired = NO;

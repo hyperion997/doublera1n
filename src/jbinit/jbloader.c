@@ -73,7 +73,9 @@ static int run(const char *const argv[], int wait) {
     if (r) { say("spawn %s failed: %d (%s)", argv[0], r, strerror(r)); return -1; }
     say("spawned %s pid %d", argv[0], pid);
     if (!wait) return 0;
-    int st = 0; while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    int st = 0; pid_t w;
+    do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
+    if (w < 0) { say("waitpid(%d) failed: %s", (int)pid, strerror(errno)); return -1; }
     int rc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
     say("  %s -> %d", argv[0], rc);
     return rc;
@@ -104,7 +106,9 @@ static int unpack(const char *tarball) {
         if (r < ARCHIVE_WARN) { say("header: %s", archive_error_string(a)); bad++; break; }
         const char *p = archive_entry_pathname(e);
         if (!strcmp(p, "./") || !strcmp(p, "./var/") || !strcmp(p, "var/")) continue;
-        if (strncmp(p, "./var/jb", 8) && strncmp(p, "var/jb", 6)) {
+        int jb = !strcmp(p, "./var/jb") || !strcmp(p, "var/jb") ||
+                 !strncmp(p, "./var/jb/", 10) || !strncmp(p, "var/jb/", 8);
+        if (!jb) {
             say("skip unexpected entry %s", p); continue;        /* never write outside /var/jb */
         }
         if (archive_write_header(ext, e) < ARCHIVE_OK) { bad++; if (bad < 10) say("write %s: %s", p, archive_error_string(ext)); }
@@ -122,8 +126,19 @@ static int exists(const char *p) { struct stat sb; return stat(p, &sb) == 0; }
 static void copy_file(const char *from, const char *to, mode_t mode) {
     int i = open(from, O_RDONLY); if (i < 0) { say("open %s: %s", from, strerror(errno)); return; }
     int o = open(to, O_WRONLY | O_CREAT | O_TRUNC, mode); if (o < 0) { say("create %s: %s", to, strerror(errno)); close(i); return; }
-    char b[8192]; ssize_t n; while ((n = read(i, b, sizeof b)) > 0) write(o, b, n);
-    close(i); close(o); chmod(to, mode);
+    char b[8192]; ssize_t n; int bad = 0;
+    while ((n = read(i, b, sizeof b)) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(o, b + off, (size_t)(n - off));
+            if (w < 0) { if (errno == EINTR) continue; bad = 1; break; }
+            off += w;
+        }
+        if (bad) break;
+    }
+    if (n < 0) { say("read %s: %s", from, strerror(errno)); bad = 1; }
+    if (bad) say("copy %s -> %s failed: %s", from, to, strerror(errno));
+    close(i); close(o); if (!bad) chmod(to, mode);
 }
 
 /* jbloader was forked by jbinit before launchd existed, so it (and sshd, and every SSH session) has no

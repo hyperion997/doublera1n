@@ -56,8 +56,10 @@ static void cfstr(CFTypeRef v, char *out, size_t n) {
 static int list_volumes(int print) {
     io_iterator_t it = 0; io_object_t e;
     nvols = 0;
+    int overflow = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleAPFSVolume"), &it)) return -1;
-    while ((e = IOIteratorNext(it)) && nvols < 64) {
+    while ((e = IOIteratorNext(it))) {
+        if (nvols >= 64) { overflow = 1; IOObjectRelease(e); continue; }
         struct vol *v = &vols[nvols]; char full[128], rolev[32], reg[128] = "";
         CFTypeRef p;
         p = IORegistryEntryCreateCFProperty(e, CFSTR("BSD Name"), NULL, 0); cfstr(p, v->bsd, sizeof v->bsd); if (p) CFRelease(p);
@@ -71,6 +73,7 @@ static int list_volumes(int print) {
         IOObjectRelease(e);
     }
     IOObjectRelease(it);
+    if (overflow) { fprintf(stderr, "more than 64 APFS volumes - refusing\n"); return -1; }
     return nvols;
 }
 
@@ -106,7 +109,9 @@ static int run(const char *const argv[]) {
     pid_t pid; int st = 0;
     printf("run:"); for (int i = 0; argv[i]; i++) printf(" %s", argv[i]); printf("\n"); fflush(stdout);
     if (posix_spawn(&pid, argv[0], NULL, NULL, (char *const *)argv, environ)) { perror("posix_spawn"); return -1; }
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    pid_t w;
+    do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
+    if (w < 0) { perror("waitpid"); return -1; }
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
 
@@ -119,11 +124,11 @@ static int create_one(const char *name, const char *roleletter, long role, const
             return -1;
         }
     if (n == 0) {
-        const char *nf[] = { "/sbin/newfs_apfs", "-A", "-R", roleletter, "-v", name, "/dev/disk0s1", NULL };
+        char c[80]; snprintf(c, sizeof c, "/dev/%s", cont);
+        const char *nf[] = { "/sbin/newfs_apfs", "-A", "-R", roleletter, "-v", name, c, NULL };
         if (run(nf) != 0) {
-            char c[80]; snprintf(c, sizeof c, "/dev/%s", cont);
-            const char *nf2[] = { "/sbin/newfs_apfs", "-A", "-R", roleletter, "-v", name, c, NULL };
-            if (run(nf2) != 0) { fprintf(stderr, "newfs_apfs %s failed\n", name); return -1; }
+            const char *nf2[] = { "/sbin/newfs_apfs", "-A", "-R", roleletter, "-v", name, "/dev/disk0s1", NULL };
+            if (run(nf2) != 0) { fprintf(stderr, "newfs_apfs %s failed (tried %s and /dev/disk0s1)\n", name, c); return -1; }
         }
         sleep(2);
         list_volumes(0);
@@ -141,6 +146,7 @@ static int do_create(void) {
     if (create_one(SYSNAME, "v", SYSROLE, cont) || create_one(DATANAME, "n", DATAROLE, cont)) return 1;
     list_volumes(1);
     int n; struct vol *s = named(SYSNAME, &n), *d = named(DATANAME, &n);
+    if (!s || !d) { fprintf(stderr, "the 2nd iOS volumes disappeared after creation - refusing\n"); return 1; }
     printf("OS2SYS %s\nOS2DATA %s\n", s->bsd, d->bsd);
     return 0;
 }

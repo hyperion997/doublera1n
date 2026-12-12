@@ -69,6 +69,9 @@ def records_to_words(image, recs):
     words = {}
     for r in recs:
         off = r["offset"]; orig = bytes.fromhex(r["originalBytes"]); new = bytes.fromhex(r["replacementBytes"])
+        if len(new) != len(orig):
+            raise SystemExit(f"{r['id']}: replacement is {len(new)} bytes but original is {len(orig)} "
+                             "(they must be the same length)")
         if image[off:off + len(orig)] != orig:
             raise SystemExit(f"{r['id']}: original bytes do not match image at 0x{off:x}")
         for i in range(len(new)):
@@ -132,7 +135,8 @@ def find_printf(d, find_all, adrp_add_refs):
                     t = add + 4 * k + (imm << 2)
                     targets[t] = targets.get(t, 0) + 1
                     break
-    t = max(targets, key=targets.get)
+    t = max(targets, key=targets.get) if targets else None
+    if t is None: raise SystemExit("printf: no %llx:%d format string target found")
     if u32(d, t) != 0xD503237F: raise SystemExit("printf: target is not PACIBSP")
     return t
 
@@ -339,7 +343,12 @@ def install_svc(d, log, regions, number=9, src="svc_copy.S"):
     # common return: first unconditional B in case 16's block
     t16 = target(16); ret = None
     for i in md.disasm(bytes(d[t16:t16 + 0x40]), t16):
-        if i.mnemonic == 'b': ret = int(i.op_str.lstrip('#'), 16); break
+        if i.mnemonic == 'b':
+            try:
+                ret = int(i.op_str.lstrip('#'), 16)
+            except ValueError:
+                raise SystemExit(f"svc common return: cannot parse branch target '{i.op_str}'")
+            break
     if ret is None: raise SystemExit("svc common return not found")
     default = target(9)
     if target(18) != default: raise SystemExit("case 9 is not the default case")

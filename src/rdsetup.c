@@ -63,6 +63,16 @@ static void say(const char *fmt, ...) {
     if (n > 0 && loglen + n < sizeof logbuf) loglen += n;
 }
 
+static int write_all(int fd, const void *buf, size_t n) {
+    const unsigned char *p = buf;
+    while (n) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0) { if (errno == EINTR) continue; return -1; }
+        p += w; n -= (size_t)w;
+    }
+    return 0;
+}
+
 static int run(const char *const argv[]) {
     char cmd[512] = "";
     for (int i = 0; argv[i]; i++) { strlcat(cmd, argv[i], sizeof cmd); strlcat(cmd, " ", sizeof cmd); }
@@ -70,7 +80,9 @@ static int run(const char *const argv[]) {
     pid_t pid; int st = 0;
     int r = posix_spawn(&pid, argv[0], NULL, NULL, (char *const *)argv, environ);
     if (r) { say("  posix_spawn failed: %d (%s)", r, strerror(r)); return -1; }
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    pid_t w;
+    do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
+    if (w < 0) { say("  waitpid(%d) failed: %s", (int)pid, strerror(errno)); return -1; }
     int rc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
     say("  -> exit %d", rc);
     return rc;
@@ -95,6 +107,7 @@ static void cfstr(CFTypeRef v, char *out, size_t n) {
 static char sys_bsd[64]; static int sys_count;
 static char pre_bsd[64]; static int pre_count;
 static char named_role[32];
+static int quiet_volumes;
 static int list_volumes(char *found_bsd, size_t n, int *count_named) {
     io_iterator_t it = 0; int cnt = 0; *count_named = 0; if (found_bsd) found_bsd[0] = 0; sys_bsd[0] = 0; sys_count = 0; pre_bsd[0] = 0; pre_count = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleAPFSVolume"), &it)) { say("IOServiceGetMatchingServices failed"); return -1; }
@@ -107,7 +120,7 @@ static int list_volumes(char *found_bsd, size_t n, int *count_named) {
         v = IORegistryEntryCreateCFProperty(e, CFSTR("Role"), NULL, 0); cfstr(v, role, sizeof role); if (v) CFRelease(v);
         v = IORegistryEntryCreateCFProperty(e, CFSTR("RoleValue"), NULL, 0); cfstr(v, rolev, sizeof rolev); if (v) CFRelease(v);
         IORegistryEntryGetName(e, regname);
-        say("  volume %-10s name=%-16s full=%-16s role=%s (%s)", bsd, regname, full, rolev, role);
+        if (!quiet_volumes) say("  volume %-10s name=%-16s full=%-16s role=%s (%s)", bsd, regname, full, rolev, role);
         if (!strcmp(full, VOLNAME) || !strcmp(regname, VOLNAME)) {
             (*count_named)++;
             if (found_bsd) strlcpy(found_bsd, bsd, n);
@@ -157,9 +170,18 @@ static int copy_template(const char *from, const char *to) {
     return r;
 }
 
-static int wait_path(const char *p, int secs) {
-    struct stat sb;
-    for (int i = 0; i < secs; i++) { if (!stat(p, &sb)) return 0; if (i % 5 == 0) say("waiting for %s", p); sleep(1); }
+/* The setup ramdisk may enumerate the APFS container as disk0 or disk1: wait for the
+   System-role volume itself, not for a hardcoded container device node. */
+static int wait_system_volume(int secs) {
+    for (int i = 0; i < secs; i++) {
+        char bsd[64]; int named, n;
+        quiet_volumes = 1;
+        n = list_volumes(bsd, sizeof bsd, &named);
+        quiet_volumes = 0;
+        if (n >= 1 && sys_count == 1 && sys_bsd[0]) return 0;
+        if (i % 5 == 0) say("waiting for the APFS System volume (%d volume%s so far)", n < 0 ? 0 : n, n == 1 ? "" : "s");
+        sleep(1);
+    }
     return -1;
 }
 
@@ -180,8 +202,22 @@ static int dump_tickets(const char *preboot, const char *save_dir) {
         if (!hex) continue;
         char path[512]; snprintf(path, sizeof path, "%s/%s/System/Library/Caches/apticket.der", preboot, de->d_name);
         int fd = open(path, O_RDONLY); if (fd < 0) { say("TICKET %s: %s", path, strerror(errno)); continue; }
-        static unsigned char buf[64 * 1024]; ssize_t n = read(fd, buf, sizeof buf); close(fd);
-        if (n <= 0) { say("TICKET read %s failed", path); continue; }
+        static unsigned char buf[64 * 1024];
+        struct stat tsb;
+        if (fstat(fd, &tsb)) { say("TICKET stat %s: %s", path, strerror(errno)); close(fd); continue; }
+        if (tsb.st_size <= 0 || (unsigned long long)tsb.st_size > sizeof buf) {
+            say("TICKET %s: bad size %lld", path, (long long)tsb.st_size); close(fd); continue;
+        }
+        size_t want = (size_t)tsb.st_size, got = 0;
+        while (got < want) {
+            ssize_t r = read(fd, buf + got, want - got);
+            if (r < 0) { if (errno == EINTR) continue; break; }
+            if (r == 0) break;
+            got += (size_t)r;
+        }
+        close(fd);
+        if (got != want) { say("TICKET read %s: %zu of %zu bytes", path, got, want); continue; }
+        ssize_t n = (ssize_t)got;
         unsigned char md[CC_SHA384_DIGEST_LENGTH]; CC_SHA384(buf, (CC_LONG)n, md);
         char mh[2 * CC_SHA384_DIGEST_LENGTH + 1]; for (int i = 0; i < CC_SHA384_DIGEST_LENGTH; i++) sprintf(mh + 2 * i, "%02X", md[i]);
         say("TICKET dir=%s len=%zd sha384=%s crc=%08x", de->d_name, n, mh, crc32b(buf, n));
@@ -196,7 +232,12 @@ static int dump_tickets(const char *preboot, const char *save_dir) {
         if (save_dir) {
             char out[512]; snprintf(out, sizeof out, "%s/apticket-%.16s.der", save_dir, de->d_name);
             int o = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (o >= 0) { write(o, buf, n); close(o); say("saved %s", out); }
+            if (o >= 0) {
+                int saved = write_all(o, buf, (size_t)n);
+                close(o);
+                if (saved == 0) say("saved %s", out);
+                else { say("write %s failed: %s", out, strerror(errno)); continue; }
+            } else say("cannot create %s: %s", out, strerror(errno));
         }
         found++;
     }
@@ -303,8 +344,12 @@ static int do_install(void) {
     char cont[64]; strlcpy(cont, sys_bsd, sizeof cont); char *sl = strrchr(cont, 's'); if (sl && sl != cont) *sl = 0;
     say("stock System volume: %s (container %s)", sys_bsd, cont);
     if (named == 0) {
-        const char *nf[] = { "/sbin/newfs_apfs", "-A", "-v", VOLNAME, "/dev/disk0s1", NULL };
-        if (run(nf) != 0) { say("newfs_apfs failed"); return -1; }
+        char contdev[80]; snprintf(contdev, sizeof contdev, "/dev/%s", cont);
+        const char *nf[] = { "/sbin/newfs_apfs", "-A", "-v", VOLNAME, contdev, NULL };
+        if (run(nf) != 0) {
+            const char *nf2[] = { "/sbin/newfs_apfs", "-A", "-v", VOLNAME, "/dev/disk0s1", NULL };
+            if (run(nf2) != 0) { say("newfs_apfs failed (tried %s and /dev/disk0s1)", contdev); return -1; }
+        }
         sleep(2);
         say("APFS volumes after:");
         list_volumes(bsd, sizeof bsd, &named);
@@ -340,7 +385,12 @@ static int do_install(void) {
     }
 
     int fd = open(fresh && cr == 0 ? "/mnt2/dualboot-setup.log" : "/mnt2/dualboot-fetch.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) { write(fd, logbuf, loglen); close(fd); }
+    if (fd >= 0) {
+        int saved = write_all(fd, logbuf, loglen);
+        close(fd);
+        say("log -> %s (%d bytes%s)", fresh && cr == 0 ? "/mnt2/dualboot-setup.log" : "/mnt2/dualboot-fetch.log",
+            (int)loglen, saved ? ", write failed" : "");
+    } else say("cannot write the setup log: %s", strerror(errno));
     sync();
     say("unmount /mnt2 -> %d", unmount("/mnt2", 0));
     say("unmount /mnt1 -> %d", unmount("/mnt1", 0));
@@ -351,7 +401,7 @@ static int do_install(void) {
 int main(void) {
     remove_mode = read_mode();
     say("===== dualboot setup ramdisk v3 (%s) =====", remove_mode ? "REMOVE" : "INSTALL");
-    if (wait_path("/dev/disk0s1", 60)) { say("/dev/disk0s1 not found"); finish(0); }
+    if (wait_system_volume(60)) { say("the APFS System volume did not appear"); finish(0); }
     sleep(3);
     finish((remove_mode ? do_remove() : do_install()) == 0);
     return 0;
