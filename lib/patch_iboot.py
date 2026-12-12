@@ -132,6 +132,29 @@ def patch_digest_verify(d, log):
     p32(d, entry + 4, 0xD65F03C0)      # ret
     log.append(f"digest        @0x{entry:x}: compare wrapper -> mov w0,#0 ; ret (accept any digest)")
 
+# ---------------------------------------------------------------- 1c. CPRO/CSEC expectations
+def patch_security_props(d, log):
+    """Make the boot-manifest walk expect the production mode the APTicket was issued for.
+
+    Before the manifest walk iBoot records what the ticket should say about the boot: CPRO and CSEC
+    are each kept as a halfword {check?, expected} straight from an identity getter — the pair is
+    stored back to back as `strh w0,[x?, #0x68]` and `strh w0,[x?, #0x6a]`.  In a chain booted from
+    pwned DFU those reads come back as "not production / not secure" (that is the 0x40040006 abort)
+    even though the ticket Apple signed for this retail iPad says CPRO=CSEC=True.  Force both
+    expectations to 1 so the walk judges the ticket against the device it belongs to.
+    """
+    def is_bl(w): return w >> 26 == 0x25
+    def is_strh(w, imm): return (w & 0xFFFFFC00) == (0x79000000 | ((imm >> 1) << 10))
+    sites = [o for o in range(0, len(d) - 12, 4)
+             if is_bl(u32(d, o)) and is_strh(u32(d, o + 4), 0x68)
+             and is_bl(u32(d, o + 8)) and is_strh(u32(d, o + 12), 0x6a)]
+    if len(sites) != 1:
+        raise SystemExit(f"security props: sites {list(map(hex, sites))}")
+    site = sites[0]
+    for o in (site, site + 8):
+        p32(d, o, 0x52802020)          # mov w0, #0x0101 -> check applies, expected 1
+    log.append(f"CPRO/CSEC     @0x{site:x}: boot-state getters -> expect production (1, 1)")
+
 # ---------------------------------------------------------------- 2. boot-args
 def bootargs_slot(d, size):
     """A place for the boot-args literal in the mBoot header's alignment gap.
@@ -331,6 +354,7 @@ def main():
     log = []
     patch_validate(d, log)
     patch_digest_verify(d, log)
+    patch_security_props(d, log)
     slot = patch_bootargs(d, a.boot_args, log)
     if not a.no_fsboot: patch_fsboot_cmd(d, log)
     if a.local and not a.clear_remote: patch_local_boot(d, log)

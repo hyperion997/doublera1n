@@ -104,6 +104,35 @@ class BootArgsSlot(unittest.TestCase):
                 self.assertTrue(lo <= slot < hi)
 
 
+class SecurityMode(unittest.TestCase):
+    """CPRO/CSEC expectations come from a getter pair stored back to back."""
+
+    @staticmethod
+    def make(rn=0x17, rt=0):
+        d = bytearray(b'\0' * 0x100)
+        struct.pack_into('<I', d, 0x40, 0x94000000)                     # bl state_getter
+        struct.pack_into('<I', d, 0x44, 0x79000000 | (0x34 << 10) | (rn << 5) | rt)   # strh wt,[xn,#0x68]
+        struct.pack_into('<I', d, 0x48, 0x94000001)                     # bl sec_getter
+        struct.pack_into('<I', d, 0x4C, 0x79000000 | (0x35 << 10) | (rn << 5) | rt)   # strh wt,[xn,#0x6a]
+        return d
+
+    def test_both_getters_become_a_production_expectation(self):
+        d = self.make()
+        log = []
+        patch_iboot.patch_security_props(d, log)
+        self.assertEqual(struct.unpack_from('<I', d, 0x40)[0], 0x52802020)   # mov w0, #0x0101
+        self.assertEqual(struct.unpack_from('<I', d, 0x48)[0], 0x52802020)
+        self.assertEqual(struct.unpack_from('<I', d, 0x44)[0],
+                         0x79000000 | (0x34 << 10) | (0x17 << 5))           # stores untouched
+        self.assertIn('expect production', log[0])
+
+    def test_missing_pair_fails_loudly(self):
+        d = self.make()
+        struct.pack_into('<I', d, 0x48, 0xD503201F)   # no BL before the second store
+        with self.assertRaises(SystemExit):
+            patch_iboot.patch_security_props(d, [])
+
+
 class DigestVerify(unittest.TestCase):
     BODY = bytes.fromhex("7fc200f1680400540a0440395f0500712101005401200591")
 
