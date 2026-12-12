@@ -369,6 +369,36 @@ class NoUartSetup(unittest.TestCase):
         self.assertIn(b'[rdsetup] run: /sbin/mount_apfs', buf)
 
 
+    def test_a_rebuilt_iBoot_is_never_resumed(self):
+        """The running iBEC would still be the old payload, so rebuilding forces a fresh pwned DFU."""
+        class FakeRelay(object):
+            def __init__(self, *a): self.prior = None; self.sent = False
+            def poll(self):
+                if self.sent: return b''
+                self.sent = True
+                return b'SETUP DONE\n'
+            def close(self): pass
+
+        calls, waited = [], []
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(dualboot, 'serial_source',
+                               side_effect=lambda log: common.NullSerial(log)), \
+             mock.patch('setup_usb.Relay', FakeRelay), \
+             mock.patch('setup_usb.ramdisk_uses_relay', return_value=True), \
+             mock.patch('setup_usb.enabled', return_value=True), \
+             mock.patch.object(dualboot, 'current_device', return_value=({}, True)), \
+             mock.patch.object(dualboot, 'wait_dfu', side_effect=lambda **kw: waited.append(kw)), \
+             mock.patch.object(dualboot, 'run_boot_chain',
+                               side_effect=lambda ws, args=(), ser=None, chain_dir=None:
+                               (calls.append(tuple(args)), (0, 'chain.log'))[1]):
+            os.makedirs(os.path.join(tmp, 'logs'))
+            ws = FakeWorkspace(tmp)
+            ws.ecid = '0012313e11e3c02e'
+            dualboot.setup_boot(ws, 'install', rebuilt=True)
+        self.assertEqual(calls, [()])          # no ('--resume',)
+        self.assertEqual(waited, [{'pwned': True}])
+
+
 class SetupChain(unittest.TestCase):
     """DUALBOOT_STOCK_CHAIN rebuilds the mode-specific chain and stays scoped to the setup boot."""
 

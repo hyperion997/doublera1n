@@ -833,6 +833,7 @@ def prepare_iboot(ws):
         run(sys.executable, os.path.join(LIB, 'patch_iboot.py'), '--no-fsboot', '--no-autoboot',
             f'--boot-args={args}', *extra, raw, ws.p('out', out), capture=True)
     open(marker, 'w').write(want)
+    return force
 
 def build_setup_chain(ws, mode):
     extra = {'OSB_IPSW': ws.state['chain_ipsw']} if ws.state.get('chain_ipsw') else {}
@@ -860,8 +861,12 @@ def show_prior_setup_log(path, data):
         return
     print(f"     | end of previous log (copy: {path})", flush=True)
 
-def setup_boot(ws, mode):
-    """Boot the setup ramdisk and follow rdsetup on the UART and/or the USB relay. Returns the captured bytes."""
+def setup_boot(ws, mode, rebuilt=False):
+    """Boot the setup ramdisk and follow rdsetup on the UART and/or the USB relay. Returns the captured bytes.
+
+    `rebuilt` says the patched iBoots were re-generated in this process: an iBEC that is already running
+    is then a different payload (missing the new patches), so it must not be resumed - wait for a fresh
+    pwned DFU instead."""
     from setup_usb import Relay, ramdisk_uses_relay
     stamp = time.strftime('%Y%m%d-%H%M%S')
     logpath = ws.p('logs', f'setup-{mode}-{stamp}.log')
@@ -884,6 +889,10 @@ def setup_boot(ws, mode):
         say("no UART - reading the setup result over the USB relay only")
     _, resume = current_device()      # keeps looking briefly, like cmd_install/cmd_boot, for a re-enumerating device
     chain = setup_chain_dir()
+    if resume and rebuilt:
+        say("the patched iBoots were rebuilt in this run - the running iBEC is the old payload; "
+            "waiting for a fresh pwned DFU ...")
+        wait_dfu(pwned=True); resume = False
     if resume and chain_needs_pwn(ws, chain):
         say("the last setup chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
         wait_dfu(pwned=True); resume = False
@@ -1027,10 +1036,10 @@ def cmd_install(a):
     prepare_rootfs(ws, ipsw)
     complete_profile(ws)
     prepare_tickets(ws)
-    prepare_iboot(ws)
+    rebuilt = prepare_iboot(ws)
     say("build setup chain ..."); build_setup_chain(ws, 'install')
     current_device()        # pwned DFU, or the iBEC a failed earlier attempt left running (setup_boot resumes)
-    buf = setup_boot(ws, 'install')
+    buf = setup_boot(ws, 'install', rebuilt=rebuilt)
     import re
     m = re.search(rb'SYSBUILD (\S+) SYSVER (\S+)', buf)
     if not m or m.group(1).decode() != prof['build']:
@@ -1086,10 +1095,10 @@ def cmd_remove(a):
         return
     if not os.path.exists(ws.p('build/ipsw/BuildManifest.plist')):
         extract_ipsw(ws, find_ipsw(ws.profile, getattr(a, 'ipsw', None)))
-    prepare_tickets(ws); prepare_iboot(ws)
+    prepare_tickets(ws); rebuilt = prepare_iboot(ws)
     say("build setup chain (remove) ..."); build_setup_chain(ws, 'remove')
     q = wait_dfu(pwned=True)
-    setup_boot(ws, 'remove')
+    setup_boot(ws, 'remove', rebuilt=rebuilt)
     ws.state.update(installed=False, provisioned=None, removed=time.strftime('%Y-%m-%d %H:%M:%S')); ws.save()
     say("2nd Data removed. Hold the buttons to reset the phone -> stock iOS boots normally.")
 
