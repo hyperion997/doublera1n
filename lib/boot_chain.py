@@ -109,13 +109,16 @@ def report_ibec_state():
 
 def mark_crumbs():
     """Overwrite boot-breadcrumbs with a marker so any crumb after bootx is provably from this run.
-    A missing marker means bootx reinitialised the buffer and the tail was a replay of NVRAM."""
-    cmd('setenv boot-breadcrumbs osb-mark')
+    iBoot may protect the name and stall the write; that is not fatal — the pre-bootx snapshot
+    still dates the tail."""
+    if not try_cmd('setenv boot-breadcrumbs osb-mark'):
+        print("   breadcrumbs marked: REJECTED - the pre-bootx snapshot dates the tail instead", flush=True)
+        return
     got = getenv('boot-breadcrumbs') or b''
     if CRUMB_MARK in got:
         print(f"   breadcrumbs marked: {len(got)} bytes (post-bootx crumbs are this run's)", flush=True)
     else:
-        print("   breadcrumbs marked: REJECTED - setenv did not take", flush=True)
+        print("   breadcrumbs marked: setenv took but the value did not stick", flush=True)
 
 def show_env(names):
     """print iBoot's own view of a failed bootx"""
@@ -226,6 +229,20 @@ def cmd(c, may_disconnect=False):
         if may_disconnect:
             print(f"   {c:20s} (USB gone: {e}) - expected", flush=True); return
         sys.exit(f"!! '{c}' rejected by iBoot ({e}) - stopping before bootx")
+    finally:
+        usb.util.dispose_resources(dev)
+
+def try_cmd(c, timeout=30000):
+    """A command whose refusal is information, not a failure. iBoot stalls protected/unknown
+    setenv names; the control endpoint recovers, so the caller keeps going and reports it."""
+    dev = recovery()
+    try:
+        dev.ctrl_transfer(0x40, 0, 0, 0, c.encode() + b'\0', timeout)
+        return True
+    except usb.core.USBError as e:
+        print(f"   {c:20s} rejected ({e})", flush=True)
+        time.sleep(1)                      # a stalled EP0 needs a beat before the next request
+        return False
     finally:
         usb.util.dispose_resources(dev)
 

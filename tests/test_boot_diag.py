@@ -152,13 +152,31 @@ class BootxWatch(unittest.TestCase):
         self.assertIn('USB back', self.log)
 
 
+class TryCmd(unittest.TestCase):
+    """try_cmd() treats a stalled setenv as information: iBoot protects some names and the
+    run must continue to bootx with the snapshot check instead of dying at the marker."""
+
+    def test_a_stall_is_false_not_fatal(self):
+        import boot_chain
+        import usb.core
+        dev = mock.Mock()
+        dev.ctrl_transfer.side_effect = usb.core.USBError('Pipe error')
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'recovery', return_value=dev), \
+             mock.patch.object(boot_chain.usb.util, 'dispose_resources'), \
+             mock.patch.object(boot_chain.time, 'sleep'), \
+             contextlib.redirect_stdout(out):
+            self.assertFalse(boot_chain.try_cmd('setenv boot-breadcrumbs osb-mark'))
+        self.assertIn('rejected', out.getvalue())
+
+
 class CrumbMark(unittest.TestCase):
     """mark_crumbs()/show_crumbs() make the post-bootx trace provable: a surviving marker means this run."""
 
-    def run_mark(self, after):
+    def run_mark(self, after, sent=True):
         import boot_chain
         out = io.StringIO()
-        with mock.patch.object(boot_chain, 'cmd') as cmd, \
+        with mock.patch.object(boot_chain, 'try_cmd', return_value=sent) as cmd, \
              mock.patch.object(boot_chain, 'getenv', return_value=after), \
              contextlib.redirect_stdout(out):
             boot_chain.mark_crumbs()
@@ -170,9 +188,14 @@ class CrumbMark(unittest.TestCase):
         self.assertIn('breadcrumbs marked', log)
         self.assertNotIn('REJECTED', log)
 
-    def test_setenv_that_does_not_take_is_reported(self):
-        _, log = self.run_mark(b'40040006')
+    def test_a_protected_variable_falls_back_without_stopping(self):
+        cmd, log = self.run_mark(None, sent=False)
         self.assertIn('REJECTED', log)
+        self.assertIn('snapshot', log)
+
+    def test_setenv_that_does_not_stick_is_reported(self):
+        _, log = self.run_mark(b'40040006')
+        self.assertIn('did not stick', log)
 
     def test_show_crumbs_flags_a_replay(self):
         import boot_chain
