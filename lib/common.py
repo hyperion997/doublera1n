@@ -329,6 +329,17 @@ def find_profile(board, build):
     return None
 
 # ----------------------------------------------------------------------------------------------- workspace
+def clear_dir(path, keep=()):
+    """Remove generated files from a previous build, keeping the named markers and every subdirectory.
+
+    A component the current manifest no longer has (TXM/SPTM/WCH after switching chain builds) must not
+    survive in the output directory: boot_chain sends every optional firmware file that exists."""
+    for name in os.listdir(path):
+        p = os.path.join(path, name)
+        if name in keep or not os.path.isfile(p):
+            continue
+        os.remove(p)
+
 class Workspace:
     """~/dualboot-work/<ECID>-<build>: everything device-specific (tickets, builds, ssh key, logs).
     prefix 'os2-' = the 2nd iOS (developing feature), see dualboot.py OS2Workspace."""

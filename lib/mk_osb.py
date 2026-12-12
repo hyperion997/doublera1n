@@ -18,7 +18,7 @@ from pyimg4 import IM4P, IM4M, IMG4, IM4PData, Compression
 HERE = os.path.dirname(os.path.abspath(__file__))
 JB = os.path.dirname(HERE)
 sys.path.insert(0, JB); sys.path.insert(0, HERE)
-import kpf, osbcfg
+import kpf, osbcfg, common
 
 IPSW = osbcfg.IPSW
 OUT = osbcfg.work('osb')
@@ -55,6 +55,8 @@ def patched(src, jsons, out, fourcc=None, exclude=("kernel.identity",)):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    # start clean: a component this build no longer has must not survive into build/osbjb and be sent
+    common.clear_dir(OUT, keep={'.needs-pwn'})
     src = {out[:-5]: (path, fcc) for path, out, fcc in osbcfg.firmware()}   # same sources/fourccs as the setup chain
     for n in PASSTHROUGH:
         if n not in src:                      # not in this board's manifest (WCH on iPads)
@@ -73,7 +75,6 @@ def main():
     tc = IM4P(open(osbcfg.system('StaticTrustCache'), 'rb').read())
     tc.fourcc = 'rtsc'
     sign(tc, 'RestoreTrustCache.img4')
-    if os.path.exists(os.path.join(OUT, 'StaticTrustCache.img4')): os.remove(os.path.join(OUT, 'StaticTrustCache.img4'))
     print("  RestoreTrustCache.img4 = System static trust cache of the phone's build, fourcc rtsc")
     ibec = IM4P(open(osbcfg.ipsw('iBEC'), 'rb').read())
     raw = open(osbcfg.out('iBoot.osb.raw'), 'rb').read()

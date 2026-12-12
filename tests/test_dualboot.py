@@ -35,6 +35,9 @@ class FakeWorkspace:
     def save(self):
         pass
 
+    def env(self):
+        return dict(os.environ)
+
 
 class SystemApps(unittest.TestCase):
     def make_image(self, tmp):
@@ -363,6 +366,63 @@ class NoUartSetup(unittest.TestCase):
             buf = dualboot.setup_boot(ws, 'install')
         self.assertIn(b'SETUP DONE', buf)
         self.assertIn(b'[rdsetup] run: /sbin/mount_apfs', buf)
+
+
+class SetupChain(unittest.TestCase):
+    """DUALBOOT_STOCK_CHAIN rebuilds the mode-specific chain and stays scoped to the setup boot."""
+
+    def make_ws(self, tmp):
+        ws = FakeWorkspace(tmp)
+        ws.ecid = '0012313e11e3c02e'
+        ws.state = {'chain_ipsw': 'C:/chain'}
+        ws.calls = []
+        ws.py = lambda name, *args, **kw: ws.calls.append((name, args))
+        return ws
+
+    def test_stock_mode_rebuilds_setuprd_and_the_stock_chain(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'DUALBOOT_STOCK_CHAIN': '1'}):
+            ws = self.make_ws(tmp)
+            dualboot.build_setup_chain(ws, 'remove')
+            self.assertEqual([c[0] for c in ws.calls], ['mk_setuprd.py', 'mk_stockchain.py'])
+            self.assertEqual([c[1] for c in ws.calls], [('remove',), ('remove',)])
+            self.assertNotIn('OSB_CHAIN_DIR', os.environ)
+
+    def test_normal_mode_keeps_the_modified_chain(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'DUALBOOT_STOCK_CHAIN': '0'}):
+            ws = self.make_ws(tmp)
+            dualboot.build_setup_chain(ws, 'install')
+            self.assertEqual([c[0] for c in ws.calls], ['mk_setuprd.py', 'mk_chain.py', 'mk_kernel.py'])
+            self.assertNotIn('OSB_CHAIN_DIR', os.environ)
+
+    def test_chain_dir_is_scoped_to_the_child(self):
+        fake = mock.Mock()
+        fake.stdout = iter(())
+        fake.poll.return_value = 0
+        fake.returncode = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'logs'))
+            ws = FakeWorkspace(tmp)
+            with mock.patch.object(dualboot.subprocess, 'Popen', return_value=fake) as popen:
+                dualboot.run_boot_chain(ws, ['--resume'], chain_dir='chain-stock')
+            self.assertEqual(popen.call_args.kwargs['env']['OSB_CHAIN_DIR'], 'chain-stock')
+            self.assertNotIn('OSB_CHAIN_DIR', os.environ)
+
+    def test_setup_chain_dir_follows_the_stock_flag(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('DUALBOOT_STOCK_CHAIN', None)
+            self.assertEqual(dualboot.setup_chain_dir(), 'chain')
+        with mock.patch.dict(os.environ, {'DUALBOOT_STOCK_CHAIN': '1'}):
+            self.assertEqual(dualboot.setup_chain_dir(), 'chain-stock')
+
+
+class ClearDir(unittest.TestCase):
+    def test_removes_files_but_keeps_markers_and_subdirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'nested'))
+            for name in ('TXM.img4', '.needs-pwn', 'iBSS.raw'):
+                open(os.path.join(tmp, name), 'wb').close()
+            common.clear_dir(tmp, keep={'.needs-pwn'})
+            self.assertEqual(sorted(os.listdir(tmp)), ['.needs-pwn', 'nested'])
 
 
 class NativeStream(unittest.TestCase):

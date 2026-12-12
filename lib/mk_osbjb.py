@@ -28,7 +28,7 @@ from pyimg4 import IM4P, IMG4, IM4PData, Compression
 HERE = os.path.dirname(os.path.abspath(__file__))
 JB = os.path.dirname(HERE)
 sys.path.insert(0, HERE); sys.path.insert(0, JB)
-import mk_osb, kpf, osbcfg
+import mk_osb, kpf, osbcfg, common
 from apfs import writer
 import macho
 
@@ -179,6 +179,7 @@ def main():
         os.makedirs(os.path.dirname(SSHKEY), exist_ok=True)
         sh('ssh-keygen', '-t', 'ed25519', '-N', '', '-C', 'dualboot-osb', '-f', SSHKEY)
     os.makedirs(OUT, exist_ok=True)
+    common.clear_dir(OUT, keep={'.needs-pwn'})
     for f in os.listdir(OSB):
         if f.endswith('.img4') or f == 'iBSS.raw': shutil.copy2(os.path.join(OSB, f), os.path.join(OUT, f))
     hashes = build_binaries()

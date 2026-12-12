@@ -127,13 +127,21 @@ def chain_needs_pwn(ws, kind):
     """True when the last chain run already sent firmware, so the iBEC it left cannot be resumed (dirty state)."""
     return os.path.exists(ws.p('build', kind, '.needs-pwn'))
 
-def run_boot_chain(ws, args=(), ser=None):
+def setup_chain_dir():
+    """The chain build_setup_chain produced: the stock diagnostic arm or the normal modified chain."""
+    return 'chain-stock' if os.environ.get('DUALBOOT_STOCK_CHAIN') == '1' else 'chain'
+
+def run_boot_chain(ws, args=(), ser=None, chain_dir=None):
     """Run lib/boot_chain.py while draining the UART, keeping a timestamped copy of its output next to the
     UART log. boot_chain sleeps between stages, and a panic printed in those seconds would otherwise sit in
     the USB-serial buffer (or be dropped) until it returns. Returns (exit code, log path)."""
     logpath = ws.p('logs', f'bootchain-{time.strftime("%Y%m%d-%H%M%S")}.log')
     log = open(logpath, 'w', encoding='utf-8', errors='replace')
-    p = subprocess.Popen([sys.executable, os.path.join(LIB, 'boot_chain.py'), *args], env=ws.env(),
+    env = ws.env()
+    if chain_dir:
+        # scoped to this child: a stock diagnostic chain must not leak into the later OS B boot
+        env['OSB_CHAIN_DIR'] = chain_dir
+    p = subprocess.Popen([sys.executable, os.path.join(LIB, 'boot_chain.py'), *args], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, errors='replace', bufsize=1)
     def copy_output():
@@ -823,13 +831,12 @@ def prepare_iboot(ws):
 
 def build_setup_chain(ws, mode):
     extra = {'OSB_IPSW': ws.state['chain_ipsw']} if ws.state.get('chain_ipsw') else {}
-    if os.environ.get('DUALBOOT_STOCK_CHAIN') == '1':
-        # diagnostic (see lib/mk_stockchain.py): stock kernel/DT under our ramdisk+trust cache, same iBSS/iBEC.
-        # install then sends build/chain-stock instead of rebuilding the modified chain.
-        ws.py('mk_stockchain.py', capture=True, extra_env=extra)
-        os.environ['OSB_CHAIN_DIR'] = 'chain-stock'
-        return
     ws.py('mk_setuprd.py', mode, capture=True, extra_env={'OSB_SETUP_ECID': ws.ecid, **extra})
+    if os.environ.get('DUALBOOT_STOCK_CHAIN') == '1':
+        # diagnostic (see lib/mk_stockchain.py): stock kernel/DT under our setup ramdisk/trust cache.
+        # Self-contained, so it cannot reuse a stale or wrong-mode build/chain.
+        ws.py('mk_stockchain.py', mode, capture=True, extra_env=extra)
+        return
     ws.py('mk_chain.py', mode, capture=True, extra_env=extra)
     ws.py('mk_kernel.py', capture=True, extra_env=extra)   # after mk_chain: replaces its stock kernel/TXM with the patched ones
 
@@ -868,11 +875,12 @@ def setup_boot(ws, mode):
     if not ser.available():
         say("no UART - reading the setup result over the USB relay only")
     _, resume = current_device()      # keeps looking briefly, like cmd_install/cmd_boot, for a re-enumerating device
-    if resume and chain_needs_pwn(ws, 'chain'):
+    chain = setup_chain_dir()
+    if resume and chain_needs_pwn(ws, chain):
         say("the last setup chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
         wait_dfu(pwned=True); resume = False
     say("boot setup ramdisk ..." + (" (iBEC already running - continuing from the firmware stage)" if resume else ""))
-    r, chainlog = run_boot_chain(ws, ('--resume',) if resume else (), ser)
+    r, chainlog = run_boot_chain(ws, ('--resume',) if resume else (), ser, chain_dir=chain)
     if r:
         if relay:
             relay.close()
