@@ -137,18 +137,43 @@ def crumb_probe(label):
           f"{'present' if CRUMB_MARK in raw else 'gone'}", flush=True)
     return raw
 
+def crumb_diff(raw, pre):
+    """Token-level difference between the pre-bootx snapshot and the buffer read after bootx.
+    Bytes move when iBoot trims or re-encodes the same trace, so the token stream decides replay.
+    Returns (state, detail): state is 'same', 'appended', 'changed' or 'unknown'."""
+    if pre is None:
+        return 'unknown', 'no pre-bootx snapshot'
+    if CRUMB_MARK in raw:
+        return 'appended', 'tail is this run (marker present)'
+    if raw == pre:
+        return 'same', f'byte-identical, {len(pre)} bytes'
+    a = common.decode_breadcrumbs(pre)
+    b = common.decode_breadcrumbs(raw)
+    if a == b:
+        return 'same', (f'{len(a)} tokens identical, buffer {len(pre)} -> {len(raw)} bytes '
+                        f'(re-encode only)')
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    if b[:n] == a:
+        new = ' '.join(b[n:]) or '<nothing>'
+        return 'appended', (f'{n}/{len(a)} tokens unchanged, {len(b) - n} appended: {new}')
+    return 'changed', (f'diverges at token {n + 1}/{len(a)}: {a[n] if n < len(a) else "<end>"}'
+                       f' -> {b[n] if n < len(b) else "<end>"}')
+
 def crumb_verdict(raw, pre):
     """Date the post-bootx trace without trusting setenv: an iBoot that rejects the marker still
     either returns the pre-bootx buffer untouched (replay) or changes it during bootx (this run)."""
-    if CRUMB_MARK in raw:
-        return 'marker survived - tail is this run'
-    if pre is None:
-        return 'no marker and no pre-bootx snapshot - tail may be replayed from NVRAM'
-    if raw == pre:
-        return f'identical to the {len(pre)}-byte pre-bootx buffer - tail replayed, not this run'
-    if raw.startswith(pre):
-        return f'{len(raw) - len(pre)} bytes appended after bootx - tail is this run'
-    return 'buffer differs from the pre-bootx snapshot - written during bootx (tail is this run)'
+    state, detail = crumb_diff(raw, pre)
+    if state == 'same':
+        return f'REPLAY - tail predates this run ({detail})'
+    if state == 'appended':
+        return f'this run - tail extended during bootx ({detail})'
+    if state == 'changed':
+        return f'this run - trace rewritten during bootx ({detail})'
+    return 'undated - tail may be replayed from NVRAM'
 
 def show_crumbs(pre=None):
     """print boot-breadcrumbs decoded: after a refused bootx it is the only trace iBoot leaves over USB"""

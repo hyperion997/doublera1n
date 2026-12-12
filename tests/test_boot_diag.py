@@ -200,11 +200,11 @@ class CrumbMark(unittest.TestCase):
     def test_show_crumbs_flags_a_replay(self):
         import boot_chain
         for raw, expected in ((b'osb-mark 40040006', 'tail is this run'),
-                              (b'40040006', 'replayed from NVRAM')):
+                              (b'40040006', 'REPLAY')):
             out = io.StringIO()
             with mock.patch.object(boot_chain, 'getenv', return_value=raw), \
                  contextlib.redirect_stdout(out):
-                boot_chain.show_crumbs()
+                boot_chain.show_crumbs(raw)
             self.assertIn(expected, out.getvalue())
 
     def test_probe_reports_length_and_marker(self):
@@ -220,13 +220,34 @@ class CrumbMark(unittest.TestCase):
         import boot_chain
         pre = b'<BOOT> 3000c(rkrn) 40040006 <COMMIT>'
         cases = (
-            (b'osb-mark ' + pre, 'marker survived - tail is this run'),
-            (pre, 'tail replayed, not this run'),
-            (pre + b' <BOOT> ', '8 bytes appended after bootx - tail is this run'),
-            (b'3000c(rkrn) 40040006 <COMMIT> 4003000e(0)', 'written during bootx'),        )
+            (b'osb-mark ' + pre, 'tail is this run'),
+            (pre, 'REPLAY'),
+            (pre + b' <BOOT> ', 'extended during bootx'),
+            (b'3000c(rkrn) 40040006 <COMMIT> 4003000e(0)', 'rewritten during bootx'),
+        )
         for raw, expected in cases:
             self.assertIn(expected, boot_chain.crumb_verdict(raw, pre))
         self.assertIn('may be replayed', boot_chain.crumb_verdict(pre, None))
+
+    def test_a_shorter_buffer_with_the_same_tokens_is_a_replay(self):
+        """The device does this: iBoot trims the encoding by a few bytes and the trace is unchanged."""
+        import boot_chain
+        pre = (b'<COMMIT> 40029 3000c(rkrn) 40040006 4003000e(0) <COMMIT> '
+               b'<BOOT> 20022 20026(0) 3000c(0) 40040028 4003000e(0) <COMMIT>')
+        raw = pre.replace(b'<COMMIT> 40029', b'<COMMIT>40029', 1)   # 1 byte gone, all tokens intact
+        self.assertEqual(len(raw), len(pre) - 1)
+        self.assertEqual(boot_chain.crumb_diff(raw, pre)[0], 'same')
+        self.assertIn('REPLAY', boot_chain.crumb_verdict(raw, pre))
+        self.assertIn('tokens identical', boot_chain.crumb_verdict(raw, pre))
+
+    def test_a_re_encoded_extension_is_still_this_run(self):
+        """If iBoot rewrites the earlier bytes but adds tokens, that is a live write, not a replay."""
+        import boot_chain
+        pre = b'<BOOT> 3000c(rkrn) 40040006'
+        raw = b'<BOOT> 3000c(0) 40040006 4003000e(0)'   # 3000c payload re-encoded, one token added
+        state, detail = boot_chain.crumb_diff(raw, pre)
+        self.assertEqual(state, 'changed')
+        self.assertIn('diverges at token 2', detail)
 
     def test_show_crumbs_uses_the_snapshot_when_setenv_was_rejected(self):
         import boot_chain
@@ -235,7 +256,7 @@ class CrumbMark(unittest.TestCase):
         with mock.patch.object(boot_chain, 'getenv', return_value=pre), \
              contextlib.redirect_stdout(out):
             boot_chain.show_crumbs(pre)
-        self.assertIn('tail replayed, not this run', out.getvalue())
+        self.assertIn('REPLAY', out.getvalue())
 
 
 class Nonce(unittest.TestCase):
