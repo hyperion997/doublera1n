@@ -44,6 +44,19 @@ class BootFailure(unittest.TestCase):
         lines = common.log_tail(buf, 3).splitlines()
         self.assertEqual(lines, ['line 47', 'line 48', 'line 49'])
 
+    def test_log_tail_can_drop_ticket_hex(self):
+        buf = b'[rdsetup] before\r\nTKT 00000 aabbcc 12345678\r\nTKT 00030 ddeeff 9abcdef0\r\n'
+        self.assertEqual(common.log_tail(buf, drop=('TKT ',)), '[rdsetup] before')
+
+    def test_rdsetup_stage_ignores_raw_ticket_hex(self):
+        buf = (b'kernel noise\r\n[rdsetup] run: /sbin/mount_apfs\r\nTKT 00000 aabbcc 12345678\r\n'
+               b'[rdsetup] TICKET dir=' + b'A' * 96 + b' len=48 sha384=' + b'B' * 96 + b' crc=00000000\r\n'
+               b'TKT 00000 aabbcc 12345678\r\n')
+        self.assertTrue(common.rdsetup_stage(buf).startswith('[rdsetup] TICKET dir='))
+
+    def test_rdsetup_stage_is_empty_before_rdsetup(self):
+        self.assertEqual(common.rdsetup_stage(b'kernel noise\r\nTKT 00000 aabbcc 12345678\r\n'), '')
+
 
 if __name__ == '__main__':
     unittest.main()

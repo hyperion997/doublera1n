@@ -624,10 +624,22 @@ def boot_failure_text(buf, marker, start=None, before=400, after=6000):
     chunk = buf[max(0, start - before):start + after].decode('latin1').replace('\r', '')
     return '\n'.join(l.rstrip() for l in chunk.splitlines() if l.strip())
 
-def log_tail(buf, n=40):
-    """The last `n` non-empty UART lines - used when a boot times out without a known marker."""
+def log_tail(buf, n=40, drop=()):
+    """The last `n` non-empty UART lines - used when a boot times out without a known marker.
+    `drop` removes noisy lines (e.g. the raw 'TKT <offset> <hex> <crc>' ticket dump)."""
     lines = [l.rstrip() for l in buf.decode('latin1').replace('\r', '').splitlines() if l.strip()]
+    if drop:
+        lines = [l for l in lines if not any(d in l for d in drop)]
     return '\n'.join(lines[-n:])
+
+def rdsetup_stage(buf):
+    """The last real [rdsetup] line (skipping the raw 'TKT <offset> <hex> <crc>' ticket dump), or ''. """
+    stage = ''
+    for line in buf.decode('latin1').replace('\r', '').splitlines():
+        s = line.strip()
+        if s.startswith('[rdsetup]') and not s.startswith('[rdsetup] TKT '):
+            stage = s
+    return stage
 
 # ----------------------------------------------------------------------------------------------- ticket from UART
 def parse_ticket(log_bytes):

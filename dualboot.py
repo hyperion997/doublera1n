@@ -18,14 +18,14 @@ Nothing on the stock OS is modified: a normal reboot always returns to stock iOS
                                  DEVELOPING FEATURE (not device-tested): a 2nd iOS 27.x on its own volumes
                                  (OS2System + OS2Data), installed from 2nd Data and booted from pwned DFU
 """
-import argparse, glob, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, glob, json, os, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, 'lib'))
 from common import (serial_source, parse_ticket, SerialFileTail,
                     say, warn, die, run, ask, host_check, irec_query, wait_dfu, board_of,
                     list_profiles, find_profile, Workspace, SSH, SSH_PORT, device_udid, usbmux_info, pair_device,
-                    PANIC_MARKERS, SETUP_FAILURE_MARKERS, boot_failure, boot_failure_text, log_tail,
+                    PANIC_MARKERS, SETUP_FAILURE_MARKERS, boot_failure, boot_failure_text, log_tail, rdsetup_stage,
                     IS_WINDOWS, IS_MACOS, WORKROOT, LIB, PAYLOAD, BOARD_PRODUCTS, BOARD_HELP)
 from apfs import reader as apfs, stage as apfs_stage
 
@@ -91,9 +91,20 @@ def open_uart(ws, label):
     return ser, (uart_log(ser, logpath) if ser else logpath)
 
 def run_boot_chain(ws, args=(), ser=None):
-    """Run lib/boot_chain.py while draining the UART. boot_chain sleeps between stages, and a panic printed
-    in those seconds would otherwise sit in the USB-serial buffer (or be dropped) until it returns."""
-    p = subprocess.Popen([sys.executable, os.path.join(LIB, 'boot_chain.py'), *args], env=ws.env())
+    """Run lib/boot_chain.py while draining the UART, keeping a timestamped copy of its output next to the
+    UART log. boot_chain sleeps between stages, and a panic printed in those seconds would otherwise sit in
+    the USB-serial buffer (or be dropped) until it returns. Returns (exit code, log path)."""
+    logpath = ws.p('logs', f'bootchain-{time.strftime("%Y%m%d-%H%M%S")}.log')
+    log = open(logpath, 'w', encoding='utf-8', errors='replace')
+    p = subprocess.Popen([sys.executable, os.path.join(LIB, 'boot_chain.py'), *args], env=ws.env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors='replace', bufsize=1)
+    def copy_output():
+        for line in p.stdout:
+            print(line, end='', flush=True)
+            log.write(f"[{time.strftime('%H:%M:%S')}] {line}")
+    t = threading.Thread(target=copy_output, daemon=True)
+    t.start()
     try:
         while p.poll() is None:
             if ser is not None:
@@ -103,7 +114,10 @@ def run_boot_chain(ws, args=(), ser=None):
     except BaseException:
         p.terminate(); p.wait()
         raise
-    return p.returncode
+    finally:
+        t.join(timeout=2)
+        log.close()
+    return p.returncode, logpath
 
 def wait_for_second_data(ws, ecid, timeout=300, ser=None, logpath=''):
     """Wait for 2nd Data's SSH while watching the UART. A kernel panic is printed and aborts the wait
@@ -167,10 +181,11 @@ def cmd_boot(a):
         a.uart, a.uart_log, a.uart_ready = ser, logpath, True
     say("Boot 2nd Data ..." + (" (iBEC already running - continuing from the firmware stage)" if resume else ""))
     args = ['--osbjb'] + (['--resume'] if resume else [])
-    r = run_boot_chain(ws, args, ser)
+    r, chainlog = run_boot_chain(ws, args, ser)
     if r:
         retry = 'boot.cmd' if IS_WINDOWS else './boot.sh'
-        die(f"sending the boot chain failed - put the phone back into pwned DFU and run {retry} again")
+        die(f"sending the boot chain failed - put the phone back into pwned DFU and run {retry} again\n"
+            f"    boot chain output: {chainlog}")
     ws.state['last_boot'] = time.strftime('%Y-%m-%d %H:%M:%S'); ws.save()
     if a.no_wait:
         say("Chain sent. 2nd Data is booting.")
@@ -702,29 +717,58 @@ def setup_boot(ws, mode):
         die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
             "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
     say("boot setup ramdisk ...")
-    r = run_boot_chain(ws, (), ser)
+    r, chainlog = run_boot_chain(ws, (), ser)
     if r:
-        die("sending the setup chain failed - put the phone back into pwned DFU and retry")
+        die("sending the setup chain failed - put the phone back into pwned DFU and retry\n"
+            f"    boot chain output: {chainlog}")
     done = [b'SETUP DONE', b'SETUP FAILED'] if mode == 'install' else [b'REMOVE DONE', b'REMOVE FAILED']
+    timeout = 2700 if mode == 'install' else 1800
     say(f"waiting for rdsetup ({'create DataB + copy data + read the APTicket' if mode == 'install' else 'delete DataB'}) "
-        "- this can take a few minutes ...")
-    last = [0.0]
+        f"- up to {timeout // 60} minutes; every [rdsetup] step is printed as it arrives ...")
+    t0 = time.time()
+    st = {'seen': 0, 'last_data': t0, 'last_beat': t0, 'last_rds': '', 'last_any': '', 'stalled': False}
     def progress(buf):
-        if time.time() - last[0] > 30:
-            last[0] = time.time(); print("   ... ", (buf[-120:].decode('latin1').strip().splitlines() or [''])[-1][:110])
-    hit = ser.wait_for(done, timeout=1800, progress=progress, fail=SETUP_FAILURE_MARKERS)
+        new = buf[st['seen']:]
+        st['seen'] = len(buf)
+        if new:
+            st['last_data'] = time.time(); st['stalled'] = False
+            for raw in new.decode('latin1').replace('\r', '').splitlines():
+                line = raw.strip()
+                if not line:
+                    continue
+                st['last_any'] = line
+                if line.startswith('[rdsetup]'):      # every real step; the raw TKT hex lines are not prefixed
+                    st['last_rds'] = line
+                    print(f"    {line[:150]}", flush=True)
+        now = time.time()
+        if now - st['last_beat'] < 60:
+            return
+        st['last_beat'] = now
+        elapsed = int(now - t0); idle = int(now - st['last_data'])
+        stage = st['last_rds'] or st['last_any'] or '(no UART output at all)'
+        print(f"   ...  {elapsed // 60}m{elapsed % 60:02d}s elapsed, UART quiet {idle}s: {stage[:120]}", flush=True)
+        if idle >= 180 and not st['stalled']:
+            st['stalled'] = True
+            print("        no UART data for 3 minutes - if this keeps up the setup ramdisk is stuck "
+                  "(last step above)", flush=True)
+        q = irec_query()
+        if q and q.get('MODE') in ('DFU', 'Recovery'):
+            print(f"        device is back in {q['MODE']} - the setup boot did not reach the ramdisk", flush=True)
+            die(f"bootx failed (device in {q['MODE']}) - boot chain output: {chainlog}, UART log: {logpath}")
+    hit = ser.wait_for(done, timeout=timeout, progress=progress, fail=SETUP_FAILURE_MARKERS)
     if hit is None:
-        tail = log_tail(ser.buf)
+        stage = rdsetup_stage(ser.buf)
+        print(f"    last rdsetup step: {stage[:150]}" if stage else
+              "    no [rdsetup] line at all - the ramdisk/kernel did not get that far")
+        tail = log_tail(ser.buf, drop=('TKT ',))
         if tail:
             print(tail)
-        die(f"no rdsetup result on the UART after 30 minutes - full log: {logpath}")
+        die(f"no rdsetup result on the UART after {timeout // 60} minutes - full log: {logpath}\n"
+            f"    boot chain output: {chainlog}")
     if hit in SETUP_FAILURE_MARKERS:
         print(boot_failure_text(ser.buf, hit))
         what = "kernel panic" if hit in PANIC_MARKERS else "code-signing failure"
         die(f"{what} during the {mode} boot - full log: {logpath}")
-    for l in ser.buf.decode('latin1').splitlines():
-        if '[rdsetup]' in l and 'TICKET' not in l and 'TKT' not in l:
-            print('    ' + l.strip()[:150])
     if hit.endswith(b'FAILED'):
         die(f"rdsetup reported an error (see above) - nothing else was changed (full log: {logpath})")
     ser.close()
