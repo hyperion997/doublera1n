@@ -51,6 +51,7 @@ def ramdisk_uses_relay(ws, mode, fallback=True):
         return fallback
 
 
+
 def _forward_command(serial):
     if sys.platform == 'darwin' and shutil.which('iproxy'):
         return ['iproxy', '-s', '127.0.0.1', '-u', serial, f'{LOCAL_PORT}:{REMOTE_PORT}']
