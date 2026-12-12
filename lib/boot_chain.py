@@ -97,6 +97,8 @@ def fingerprint(path):
             pass
     return hashlib.sha256(data).hexdigest()[:16]
 
+CRUMB_MARK = b'osb-mark'
+
 def report_ibec_state():
     """Prove which payload answers and whether a crumb predates this run's firmware upload."""
     ver = getenv('build-version')
@@ -104,6 +106,16 @@ def report_ibec_state():
     crumbs = getenv('boot-breadcrumbs') or b''
     print(f"   breadcrumbs before firmware: {len(crumbs)} bytes"
           f"{' - 40040006 ALREADY PRESENT' if b'40040006' in crumbs else ''}", flush=True)
+
+def mark_crumbs():
+    """Overwrite boot-breadcrumbs with a marker so any crumb after bootx is provably from this run.
+    A missing marker means bootx reinitialised the buffer and the tail was a replay of NVRAM."""
+    cmd('setenv boot-breadcrumbs osb-mark')
+    got = getenv('boot-breadcrumbs') or b''
+    if CRUMB_MARK in got:
+        print(f"   breadcrumbs marked: {len(got)} bytes (post-bootx crumbs are this run's)", flush=True)
+    else:
+        print("   breadcrumbs marked: REJECTED - setenv did not take", flush=True)
 
 def show_env(names):
     """print iBoot's own view of a failed bootx"""
@@ -115,12 +127,20 @@ def show_env(names):
         text = ''.join(chr(c) if 32 <= c < 127 else f'\\x{c:02x}' for c in v)
         print(f"   {name} = {text[:160]}", flush=True)
 
+def crumb_probe(label):
+    """Length and marker state of the breadcrumb buffer, so a replayed tail cannot masquerade as fresh."""
+    raw = getenv('boot-breadcrumbs') or b''
+    print(f"   breadcrumbs {label}: {len(raw)} bytes, marker "
+          f"{'present' if CRUMB_MARK in raw else 'gone'}", flush=True)
+
 def show_crumbs():
     """print boot-breadcrumbs decoded: after a refused bootx it is the only trace iBoot leaves over USB"""
     raw = getenv('boot-breadcrumbs')
     if raw is None:
         print("   boot-breadcrumbs = <rejected>", flush=True)
         return
+    print("   breadcrumb marker survived: "
+          f"{'yes - tail is this run' if CRUMB_MARK in raw else 'no - tail replayed from NVRAM'}", flush=True)
     for line in common.breadcrumbs_report(raw):
         print("   " + line, flush=True)
 
@@ -215,6 +235,8 @@ def send_ibec():
                  "   put the phone back into pwned DFU and retry")
     print("   iBEC is up", flush=True)
     report_ibec_state()
+    mark_crumbs()
+    crumb_probe('after iBEC')
     # bring the display up in iBEC so the kernel gets a framebuffer and -v is visible
     d = recovery()
     try:
@@ -240,6 +262,8 @@ def main():
         if ibec_up():
             print("[resume] iBEC already up - skipping [1]/[2]", flush=True)
             report_ibec_state()
+            mark_crumbs()
+            crumb_probe('after iBEC')
         else:
             print("[resume] only iBSS is up - sending iBEC again", flush=True)
             send_ibec()
@@ -283,6 +307,7 @@ def stages_from_firmware():
     send('DeviceTree.img4', 'devicetree')
     send('SEP.img4', 'rsepfirmware')
     print(" - Kernelcache.img4", flush=True); upload('Kernelcache.img4')
+    crumb_probe('before bootx')
     print("[6] bootx", flush=True)
     # Restore ramdisks need the same boot-args MobileDevice uses. The OS B chain bakes its args into
     # iBoot.osb.raw instead, so it must not have restore args forced on it here.

@@ -152,6 +152,47 @@ class BootxWatch(unittest.TestCase):
         self.assertIn('USB back', self.log)
 
 
+class CrumbMark(unittest.TestCase):
+    """mark_crumbs()/show_crumbs() make the post-bootx trace provable: a surviving marker means this run."""
+
+    def run_mark(self, after):
+        import boot_chain
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'cmd') as cmd, \
+             mock.patch.object(boot_chain, 'getenv', return_value=after), \
+             contextlib.redirect_stdout(out):
+            boot_chain.mark_crumbs()
+        return cmd, out.getvalue()
+
+    def test_marker_written_and_confirmed(self):
+        cmd, log = self.run_mark(b'osb-mark')
+        cmd.assert_called_once_with('setenv boot-breadcrumbs osb-mark')
+        self.assertIn('breadcrumbs marked', log)
+        self.assertNotIn('REJECTED', log)
+
+    def test_setenv_that_does_not_take_is_reported(self):
+        _, log = self.run_mark(b'40040006')
+        self.assertIn('REJECTED', log)
+
+    def test_show_crumbs_flags_a_replay(self):
+        import boot_chain
+        for raw, expected in ((b'osb-mark 40040006', 'tail is this run'),
+                              (b'40040006', 'replayed from NVRAM')):
+            out = io.StringIO()
+            with mock.patch.object(boot_chain, 'getenv', return_value=raw), \
+                 contextlib.redirect_stdout(out):
+                boot_chain.show_crumbs()
+            self.assertIn(expected, out.getvalue())
+
+    def test_probe_reports_length_and_marker(self):
+        import boot_chain
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'getenv', return_value=b'osb-mark 40040006'), \
+             contextlib.redirect_stdout(out):
+            boot_chain.crumb_probe('before bootx')
+        self.assertIn('before bootx: 17 bytes, marker present', out.getvalue())
+
+
 class Nonce(unittest.TestCase):
     def test_bare_hex_is_the_nonce(self):
         self.assertEqual(common.parse_nonce('a94c70cb'), bytes.fromhex('a94c70cb'))
