@@ -822,6 +822,12 @@ def prepare_iboot(ws):
 
 def build_setup_chain(ws, mode):
     extra = {'OSB_IPSW': ws.state['chain_ipsw']} if ws.state.get('chain_ipsw') else {}
+    if os.environ.get('DUALBOOT_STOCK_CHAIN') == '1':
+        # diagnostic (see lib/mk_stockchain.py): stock kernel/DT under our ramdisk+trust cache, same iBSS/iBEC.
+        # install then sends build/chain-stock instead of rebuilding the modified chain.
+        ws.py('mk_stockchain.py', capture=True, extra_env=extra)
+        os.environ['OSB_CHAIN_DIR'] = 'chain-stock'
+        return
     ws.py('mk_setuprd.py', mode, capture=True, extra_env={'OSB_SETUP_ECID': ws.ecid, **extra})
     ws.py('mk_chain.py', mode, capture=True, extra_env=extra)
     ws.py('mk_kernel.py', capture=True, extra_env=extra)   # after mk_chain: replaces its stock kernel/TXM with the patched ones

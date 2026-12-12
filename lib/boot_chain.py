@@ -13,7 +13,7 @@ import common, osbcfg
 OSBJB = '--osbjb' in sys.argv   # OS B + jailbreak ramdisk (jbinit as PID 1, jb=md0)
 OSB = '--osb' in sys.argv or OSBJB
 RESUME = '--resume' in sys.argv   # OS B normal boot instead of the setup ramdisk
-C = osbcfg.work('osbjb' if OSBJB else 'osb' if OSB else 'chain')
+C = osbcfg.work(os.environ.get('OSB_CHAIN_DIR') or ('osbjb' if OSBJB else 'osb' if OSB else 'chain'))
 CTL = os.environ.get('USBLITER8CTL') or os.path.join(JB, 'tools/usbliter8ctl')
 # Once firmware has been sent, the iBEC holds state a second run must not reuse: a resume there re-uploads
 # firmware over a device that already loaded it (the USB stack drops) and bootx cannot start the kernel.
