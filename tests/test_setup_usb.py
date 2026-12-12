@@ -102,6 +102,17 @@ class Marker(unittest.TestCase):
             self.assertTrue(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=True))
             self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=False))
 
+    def test_opt_out_wins_even_on_a_relay_ramdisk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'build'))
+            with open(os.path.join(tmp, 'build', 'setuprd-install.relay'), 'w') as f:
+                f.write('usb 0012313e11e3c02e\n')
+            os.environ['OSB_NO_USB_RELAY'] = '1'
+            try:
+                self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=True))
+            finally:
+                del os.environ['OSB_NO_USB_RELAY']
+
 
 if __name__ == '__main__':
     unittest.main()

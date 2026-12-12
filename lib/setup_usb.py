@@ -44,12 +44,13 @@ def ramdisk_uses_relay(ws, mode, fallback=True):
 
     Prefer that marker over the host's current payload: an older workspace can hold a ramdisk built before the
     relay existed, and forwarding a port that nothing listens on would only add noise."""
+    if os.environ.get('OSB_NO_USB_RELAY') == '1':
+        return False
     try:
         with open(ws.p('build', f'setuprd-{mode}.relay')) as f:
             return f.read().split()[0] == 'usb'
     except (OSError, IndexError):
         return fallback
-
 
 
 def _forward_command(serial):
@@ -116,6 +117,7 @@ class Relay:
             except OSError as exc:
                 self.last_error = str(exc)
                 time.sleep(0.5)
+        self.next_start = time.time() + 2
         raise RuntimeError(f'cannot start the USB setup forwarder: {self.last_error}')
 
     def _restart_if_needed(self):

@@ -711,11 +711,14 @@ def build_setup_chain(ws, mode):
 def setup_boot(ws, mode):
     """Boot the setup ramdisk and follow rdsetup on the UART and/or the USB relay. Returns the captured bytes."""
     from setup_usb import Relay, enabled as relay_enabled, ramdisk_uses_relay
-    logpath = ws.p('logs', f'setup-{mode}-{time.strftime("%Y%m%d-%H%M%S")}.log')
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    logpath = ws.p('logs', f'setup-{mode}-{stamp}.log')
     ser = serial_source(logpath)
     logpath = uart_log(ser, logpath)
-    relay = (Relay(ws.ecid, mode, logpath)
+    relay_log = ws.p('logs', f'setup-{mode}-relay-{stamp}.log')
+    relay = (Relay(ws.ecid, mode, relay_log)
              if ramdisk_uses_relay(ws, mode, relay_enabled()) else None)
+    logs = f'{logpath}, {relay_log}' if relay else logpath
     if not isinstance(ser, SerialFileTail) and not ser.available() and relay is None:
         die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
             "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
@@ -777,7 +780,7 @@ def setup_boot(ws, mode):
             q = irec_query()
             if q and q.get('MODE') in ('DFU', 'Recovery'):
                 print(f"        device is back in {q['MODE']} - the setup boot did not reach the ramdisk", flush=True)
-                die(f"bootx failed (device in {q['MODE']}) - boot chain output: {chainlog}, log: {logpath}")
+                die(f"bootx failed (device in {q['MODE']}) - boot chain output: {chainlog}, log: {logs}")
     finally:
         if relay:
             relay.close()
@@ -788,14 +791,14 @@ def setup_boot(ws, mode):
         tail = log_tail(ser.buf, drop=('TKT ',))
         if tail:
             print(tail)
-        die(f"no rdsetup result after {timeout // 60} minutes - full log: {logpath}\n"
+        die(f"no rdsetup result after {timeout // 60} minutes - full log: {logs}\n"
             f"    boot chain output: {chainlog}")
     if hit in SETUP_FAILURE_MARKERS:
         print(boot_failure_text(ser.buf, hit))
         what = "kernel panic" if hit in PANIC_MARKERS else "code-signing failure"
-        die(f"{what} during the {mode} boot - full log: {logpath}")
+        die(f"{what} during the {mode} boot - full log: {logs}")
     if hit.endswith(b'FAILED'):
-        die(f"rdsetup reported an error (see above) - nothing else was changed (full log: {logpath})")
+        die(f"rdsetup reported an error (see above) - nothing else was changed (full log: {logs})")
     ser.close()
     return ser.buf
 
