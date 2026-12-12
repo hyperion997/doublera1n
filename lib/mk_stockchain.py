@@ -17,6 +17,8 @@ ticket digest, so bootx only works if the patched iBoot's image4 bypass covers t
 
 Built self-contained from the current inputs (patched iBoot, signed SEP, mode-specific setup ramdisk/trust
 cache, chain IPSW stock payloads): it never reuses build/chain, so a stale or wrong-mode chain cannot leak in.
+Every component is retagged to the restore fourcc (the kernel is `krnl` on disk but `rkrn` in the boot
+manifest); an untagged image is rejected at bootx with 0x40040006 before the bypasses are even consulted.
 """
 import os, shutil, sys
 from pyimg4 import IM4P, IM4M, IMG4, IM4PData, Compression
@@ -39,6 +41,17 @@ def mode_of(argv):
 def need(path, what):
     if not os.path.exists(path):
         sys.exit(f"stock chain: {what} is missing: {path}")
+
+def retag(im4p, fourcc):
+    """Set the IM4P tag bootx looks the image up by.
+
+    Apple ships the kernel as `krnl`, but the restore upload is announced as `rkrn`, and iBoot matches the
+    im4p's own tag against the manifest list: leaving `krnl` in place rejects bootx with 0x40040006
+    (image type not in the manifest list).  The DeviceTree has the same split (`dtre` on disk, `rdtr` in
+    restore mode), so every component is retagged, never just copied with its file tag.
+    """
+    if fourcc:
+        im4p.fourcc = fourcc
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
@@ -64,11 +77,12 @@ def main(argv=None):
     for src, out, fourcc in osbcfg.firmware():
         p = IM4P(open(os.path.join(osbcfg.IPSW, src), 'rb').read())
         if fourcc == 'rkrn':
-            # keep Apple's krnl tag and bytes: the ticket digest covers the whole im4p, so this kernel
-            # validates cleanly - the arm then tests the bypass only on the ramdisk/trust cache/iBEC
+            # keep Apple's kernel bytes: the ticket digest covers Apple's own rkrn im4p, and the stock arm
+            # exists to test the bypass on the ramdisk/trust cache/iBEC, not on a repacked kernel
+            retag(p, fourcc)
             sign(p, out)
             continue
-        if fourcc: p.fourcc = fourcc
+        retag(p, fourcc)
         sign(p, out)
     # iBSS/iBEC: the minimal patched iBoot (validate + digest bypass + boot-args), wrapped with this ticket
     ibec = IM4P(open(osbcfg.ipsw('iBEC'), 'rb').read())

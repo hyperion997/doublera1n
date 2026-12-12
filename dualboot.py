@@ -808,8 +808,10 @@ def prepare_iboot(ws):
     # cache marker: a borrowed chain (24B156) must not reuse the profile build's (24B119) patched iBoots;
     # the revision suffix forces existing output to be re-patched when a patch is added or changed
     salt = os.environ.get('DUALBOOT_CRUMB_SALT') == '1'
+    lr = os.environ.get('DUALBOOT_CRUMB_LR') == '1'
     marker = ws.p('out/iBoot.chain-build')
-    want = (ws.state.get('chain_build') or ws.profile['build']) + ('/p7' if salt else '/p6')
+    rev = '/p8' if lr else ('/p7' if salt else '/p6')
+    want = (ws.state.get('chain_build') or ws.profile['build']) + rev
     force = not (os.path.exists(marker) and open(marker).read().strip() == want)
     if force:
         for out in ('iBoot.min.raw', 'iBoot.osb.raw'):
@@ -829,7 +831,7 @@ def prepare_iboot(ws):
         raw = ws.p('build', key + '.stock.raw'); open(raw, 'wb').write(p.payload.output().data)
         # --no-autoboot mirrors the restore flow's `setenv auto-boot false`: without it iBoot can leave
         # the recovery prompt by itself (back to the NAND) while the host is still uploading the chain.
-        extra = ['--crumb-salt'] if salt else []
+        extra = ['--crumb-lr'] if lr else (['--crumb-salt'] if salt else [])
         run(sys.executable, os.path.join(LIB, 'patch_iboot.py'), '--no-fsboot', '--no-autoboot',
             f'--boot-args={args}', *extra, raw, ws.p('out', out), capture=True)
     open(marker, 'w').write(want)

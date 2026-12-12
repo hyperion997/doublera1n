@@ -240,17 +240,9 @@ def patch_manifest_props(d, log):
     p32(d, entry + 4, 0xD65F03C0)      # ret
     log.append(f"manifest props @0x{entry:x}: digest/manifest compare -> mov w0,#0 ; ret")
 
-# ---------------------------------------------------------------- 1e. crumb id salt (diagnostic)
-def patch_crumb_salt(d, log):
-    """Add 0x103 to every boot-breadcrumb id the image writes.
-
-    The boot-breadcrumbs buffer lives in NVRAM and survives reboots, so a refused bootx can leave a tail
-    byte-for-byte identical to the previous run's - and a genuine repeat failure is indistinguishable from
-    a replay.  The writer's prologue loads the event id into w19 (`mov x19, x0`); replacing that with
-    `add w19, w0, #0x103` makes every id this build writes differ from stock (0x40040006 -> 0x40040109),
-    so a shifted id in the tail proves bootx regenerated it during this run.  Diagnostics only:
-    flip the salt off for production chains or every recorded id stops matching CRUMB_EVENTS.
-    """
+# ---------------------------------------------------------------- 1e. crumb writer diagnostics
+def _crumb_writer_offset(d, what):
+    """File offset of the breadcrumb writer's `mov x19, x0` (where the event id lands in w19)."""
     body = bytes.fromhex('7f2303d5ff4301d1f44f03a9fd7b04a9fd030191f30300aa')
     hits = []
     for off in find_all(d, body):
@@ -261,10 +253,34 @@ def patch_crumb_salt(d, log):
         if bl >> 26 == 0x25 and ne & 0xFF00001F == 0x54000001:
             hits.append(off)
     if len(hits) != 1:
-        raise SystemExit(f"crumb salt: writer anchor count {len(hits)}")
-    o = hits[0] + len(body) - 4
+        raise SystemExit(f"{what}: writer anchor count {len(hits)}")
+    return hits[0] + len(body) - 4
+
+def patch_crumb_salt(d, log):
+    """Add 0x103 to every boot-breadcrumb id the image writes.
+
+    The boot-breadcrumbs buffer lives in NVRAM and survives reboots, so a refused bootx can leave a tail
+    byte-for-byte identical to the previous run's - and a genuine repeat failure is indistinguishable from
+    a replay.  The writer's prologue loads the event id into w19 (`mov x19, x0`); replacing that with
+    `add w19, w0, #0x103` makes every id this build writes differ from stock (0x40040006 -> 0x40040109),
+    so a shifted id in the tail proves bootx regenerated it during this run.  Diagnostics only:
+    flip the salt off for production chains or every recorded id stops matching CRUMB_EVENTS.
+    """
+    o = _crumb_writer_offset(d, 'crumb salt')
     p32(d, o, 0x11040C13)              # add w19, w0, #0x103
     log.append(f"crumb salt    @0x{o:x}: event ids +0x103 (0x40040006 -> 0x40040109)")
+
+def patch_crumb_lr(d, log):
+    """Record the writer's caller instead of the event id, so a mystery crumb names its own emitter.
+
+    Every one of the 84 writer calls passes the id in w0; a failure whose id does not match any known
+    emitter (0x40040006 was not materialised anywhere in the image, not even in a literal pool) is
+    attributed by swapping the id for x30: the recorded value is then the return address of the BL, and
+    0x...4 is the call site.  Diagnostics only - the ids stop matching CRUMB_EVENTS for this build.
+    """
+    o = _crumb_writer_offset(d, 'crumb lr')
+    p32(d, o, 0x110003D3)              # add w19, w30, #0 (low 32 bits of the return address)
+    log.append(f"crumb lr      @0x{o:x}: event ids = writer caller's return address")
 
 # ---------------------------------------------------------------- 2. boot-args
 def bootargs_slot(d, size):
@@ -449,6 +465,7 @@ def main():
     ap.add_argument("--entry-hook", action="store_true", help="patch at boot_kernel entry (before layout/lock)")
     ap.add_argument("--sepless", action="store_true", help="keep kernel.aks.*/kernel.sep.* records (SEP-less userland; SEP firmware still loaded)")
     ap.add_argument("--crumb-salt", action="store_true", help="shift breadcrumb event ids so a trace is provably this run's (diagnostic)")
+    ap.add_argument("--crumb-lr", action="store_true", help="record each crumb writer's caller instead of the event id (diagnostic)")
     ap.add_argument("--no-sep-load", action="store_true", help="skip loading sep-firmware (PANICS later in iBoot TZ setup 0x11cafc:530 - do not use)")
     ap.add_argument("--keep-cmds", action="store_true", help="never use the go / rsepfirmware bodies as caves (the iBSS->iBEC->bootx chain needs them)")
     ap.add_argument("--range", action="append", default=[], metavar="LO:HI", help="search range per --kpf (0:0 = kernel buffer)")
@@ -456,6 +473,8 @@ def main():
     ap.add_argument("--kpf", action="append", default=[], metavar="RAW:JSON[,JSON...]",
                     help="patch a Mach-O image in RAM before prepare_and_jump (repeatable)")
     a = ap.parse_args()
+    if a.crumb_salt and a.crumb_lr:
+        ap.error("--crumb-salt and --crumb-lr patch the same instruction; pick one")
     d = bytearray(open(a.inp, "rb").read())
     # The banner's offset has moved before (0x280 on at least one T8030/A13 23F84 build, vs the 0x300 every
     # other build recorded here used): scan a wider window rather than hardcode either offset.
@@ -469,6 +488,7 @@ def main():
     patch_security_props(d, log)
     patch_manifest_props(d, log)
     if a.crumb_salt: patch_crumb_salt(d, log)
+    if a.crumb_lr: patch_crumb_lr(d, log)
     tag_build_version(d, log)
     slot = patch_bootargs(d, a.boot_args, log)
     if not a.no_fsboot: patch_fsboot_cmd(d, log)

@@ -24,6 +24,23 @@ class Mode(unittest.TestCase):
         self.assertIn('unknown mode', str(e.exception))
 
 
+class Retag(unittest.TestCase):
+    """bootx matches the im4p's own tag against the manifest, so Apple's file tag must be replaced."""
+
+    class Fake:
+        fourcc = 'krnl'
+
+    def test_kernel_gets_the_restore_tag(self):
+        p = self.Fake()
+        mk_stockchain.retag(p, 'rkrn')
+        self.assertEqual(p.fourcc, 'rkrn')
+
+    def test_no_restore_tag_leaves_the_image_alone(self):
+        p = self.Fake()
+        mk_stockchain.retag(p, None)
+        self.assertEqual(p.fourcc, 'krnl')
+
+
 class Inputs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

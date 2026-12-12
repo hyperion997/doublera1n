@@ -274,6 +274,14 @@ class CrumbSalt(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I', d, at)[0], 0x11040C13)   # add w19,w0,#0x103
         self.assertIn('40040109', log[0])
 
+    def test_lr_mode_records_the_caller(self):
+        d = self.make()
+        log = []
+        patch_iboot.patch_crumb_lr(d, log)
+        at = 0x80 + len(self.BODY) - 4
+        self.assertEqual(struct.unpack_from('<I', d, at)[0], 0x110003D3)   # add w19,w30,#0
+        self.assertIn('return address', log[0])
+
     def test_a_wrapper_without_the_flag_branch_is_not_the_writer(self):
         d = self.make()
         struct.pack_into('<I', d, 0x80 + len(self.BODY) + 4, 0xF81E83A8)      # no b.ne
