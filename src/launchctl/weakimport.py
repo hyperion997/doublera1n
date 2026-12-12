@@ -4,16 +4,19 @@ instead of dyld refusing to load).  Usage: weakimport.py in out _sym1 [_sym2 ...
 import struct, sys
 src, dst, *syms = sys.argv[1:]
 d = bytearray(open(src, 'rb').read())
-assert struct.unpack_from('<I', d, 0)[0] == 0xFEEDFACF, "thin 64-bit Mach-O only"
+if struct.unpack_from('<I', d, 0)[0] != 0xFEEDFACF:
+    sys.exit(f"!! {src}: not a thin 64-bit Mach-O")
 ncmds = struct.unpack_from('<I', d, 16)[0]; off = 32; cf = None
 for _ in range(ncmds):
     cmd, cs = struct.unpack_from('<II', d, off)
     if cmd == 0x80000034: cf = struct.unpack_from('<II', d, off + 8)
     off += cs
-assert cf, "no LC_DYLD_CHAINED_FIXUPS"
+if not cf:
+    sys.exit(f"!! {src}: no LC_DYLD_CHAINED_FIXUPS")
 base = cf[0]
 ver, starts, imports, symbols, count, ifmt, sfmt = struct.unpack_from('<7I', d, base)
-assert sfmt == 0, "compressed symbol names unsupported"
+if sfmt != 0:
+    sys.exit(f"!! {src}: compressed symbol names are not supported")
 size = {1: 4, 2: 8, 3: 16}[ifmt]
 done = set()
 for i in range(count):

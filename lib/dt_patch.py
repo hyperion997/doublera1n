@@ -71,7 +71,9 @@ def main():
     src, dst, *ops = sys.argv[1:]
     d = open(src, 'rb').read()
     root, end = parse(d, 0)
-    assert ser(root) == d[:end], "round trip mismatch"
+    if ser(root) != d[:end]:
+        sys.exit(f"!! dt_patch: re-serializing {src} does not reproduce its bytes - refusing to patch an "
+                 "unknown DeviceTree layout")
     i = 0
     while i < len(ops):
         op, arg = ops[i], ops[i + 1]; i += 2

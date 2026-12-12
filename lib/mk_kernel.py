@@ -37,7 +37,8 @@ def main():
         recs = kpf.load_records(jsons, exclude_prefixes=("kernel.identity",))
         words = kpf.records_to_words(bytes(raw), recs)
         for off, o, n in words:
-            assert struct.unpack_from('<I', raw, off)[0] == o
+            if struct.unpack_from('<I', raw, off)[0] != o:
+                sys.exit(f"!! {out}: word at 0x{off:x} changed after the record check")
             struct.pack_into('<I', raw, off, n)
         open(os.path.join(OUT, out.replace('.img4', '.patched.raw')), 'wb').write(raw)
         p.payload = IM4PData(bytes(raw))
@@ -48,7 +49,8 @@ def main():
         chk = IMG4(open(os.path.join(OUT, out), 'rb').read()).im4p
         props = [str(x) for x in chk.properties]
         chk.payload.decompress()
-        assert chk.payload.output().data == bytes(raw)
+        if chk.payload.output().data != bytes(raw):
+            sys.exit(f"!! {out}: the re-encoded payload does not match the patched image")
         print(f"{out:18s} fourcc={chk.fourcc} desc={chk.description} records={len(recs)} words={len(words)} "
               f"props={len(props)} ids: {' '.join(r['id'] for r in recs)}")
 

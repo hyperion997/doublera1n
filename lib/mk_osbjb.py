@@ -130,7 +130,8 @@ def build_cache(root):
             labels.append(j['Label'])
     os.chmod(os.path.join(dst, 'launchd.plist'), 0o644)
     plistlib.dump(cache, open(os.path.join(dst, 'launchd.plist'), 'wb'), fmt=plistlib.FMT_BINARY)
-    assert plistlib.load(open(os.path.join(dst, 'launchd.plist'), 'rb')) == cache
+    if plistlib.load(open(os.path.join(dst, 'launchd.plist'), 'rb')) != cache:
+        sys.exit("!! launchd.plist: the binary cache did not read back")
     open(os.path.join(root, 'jbin/osb-cache-jobs.txt'), 'w').write(''.join(l + '\n' for l in labels))
     print(f"  launchd cache    override jobs: {', '.join(labels)}")
     return labels, bins
@@ -171,7 +172,8 @@ def build_ramdisk():
         except writer.APFSWriteError as e:
             sys.exit(f"!! jbrd image build failed: {e}")
     d = open(dmg, 'rb').read()
-    assert d.find(b'NXSB') == 0x20, "not a raw APFS container"
+    if d.find(b'NXSB') != 0x20:
+        sys.exit(f"!! jbrd image: {dmg} is not a raw APFS container")
     return d
 
 def main():
@@ -188,7 +190,9 @@ def main():
     for n, h in hashes.items(): print(f"  {n:9s} cdhash {h.hex()}")
     # rtsc = System TC v2 + ours (the phone's own build: OS B runs its stock System volume)
     tc = IM4P(open(osbcfg.system('StaticTrustCache'), 'rb').read()).payload.output().data
-    ver, = struct.unpack_from('<I', tc, 0); n, = struct.unpack_from('<I', tc, 20); assert ver == 2 and len(tc) == 24 + 24 * n
+    ver, = struct.unpack_from('<I', tc, 0); n, = struct.unpack_from('<I', tc, 20)
+    if ver != 2 or len(tc) != 24 + 24 * n:
+        sys.exit(f"!! StaticTrustCache: unexpected trust cache v{ver} len {len(tc)} (want v2)")
     ents = [tc[24 + 24 * i:24 + 24 * (i + 1)] for i in range(n)]
     if osbcfg.OS2:              # 2nd iOS: its OS + App cryptex binaries (dyld shared cache, cryptex daemons)
         for key in ('Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache'):
@@ -196,7 +200,8 @@ def main():
                 print(f"  !! no {key} in this build - skipped"); continue
             ctc = IM4P(open(osbcfg.system(key), 'rb').read()).payload.output().data
             cv, = struct.unpack_from('<I', ctc, 0); cn, = struct.unpack_from('<I', ctc, 20)
-            assert cv == 2 and len(ctc) == 24 + 24 * cn, f"{key}: unexpected trust cache format"
+            if cv != 2 or len(ctc) != 24 + 24 * cn:
+                sys.exit(f"!! {key}: unexpected trust cache format v{cv} len {len(ctc)} (want v2)")
             add = [ctc[24 + 24 * i:24 + 24 * (i + 1)] for i in range(cn)]
             ents += [e for e in add if e not in ents]
             print(f"  rtsc + {key}: {cn} entries")

@@ -43,14 +43,17 @@ def patched(src, jsons, out, fourcc=None, exclude=("kernel.identity",)):
     recs = kpf.load_records(jsons, exclude_prefixes=exclude)
     words = kpf.records_to_words(bytes(raw), recs)          # checks every original byte
     for off, o, n in words:
-        assert struct.unpack_from('<I', raw, off)[0] == o
+        if struct.unpack_from('<I', raw, off)[0] != o:
+            sys.exit(f"!! {out}: word at 0x{off:x} changed after the record check")
         struct.pack_into('<I', raw, off, n)
     open(os.path.join(OUT, out.replace('.img4', '.patched.raw')), 'wb').write(raw)
     p.payload = IM4PData(bytes(raw)); p.payload.compress(Compression.LZFSE)
     if fourcc: p.fourcc = fourcc
     sign(p, out)
     chk = IMG4(open(os.path.join(OUT, out), 'rb').read()).im4p
-    chk.payload.decompress(); assert chk.payload.output().data == bytes(raw)
+    chk.payload.decompress()
+    if chk.payload.output().data != bytes(raw):
+        sys.exit(f"!! {out}: the re-encoded payload does not match the patched image")
     print(f"  {out:18s} fourcc={chk.fourcc} records={len(recs)} words={len(words)} props={len(list(chk.properties))}")
 
 def main():
@@ -81,7 +84,8 @@ def main():
     ibec.payload = IM4PData(raw); ibec.payload.compress(Compression.LZFSE)
     sign(ibec, 'iBEC.img4')
     chk = IMG4(open(os.path.join(OUT, 'iBEC.img4'), 'rb').read()).im4p; chk.payload.decompress()
-    assert chk.payload.output().data == raw and chk.fourcc == 'ibec'
+    if chk.payload.output().data != raw or chk.fourcc != 'ibec':
+        sys.exit("!! iBEC.img4: the signed payload does not carry the patched iBoot")
     print(f"  iBEC.img4          fourcc=ibec desc={chk.description} boot-args={raw[raw.find(b'-v serial'):].split(bytes(1))[0].decode()!r}")
     patched(osbcfg.comp('KernelCache'), [os.path.join(REC, 'kernel-boot-jit.json')], 'Kernelcache.img4', 'rkrn')
     # Some T8030/A13 builds (unlike the 27.x builds this tool was first written against) ship no

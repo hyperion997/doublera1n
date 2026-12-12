@@ -45,7 +45,7 @@ def enc_adrp(rd, pc, target):
     return 0x90000000 | ((delta & 3) << 29) | ((delta >> 2) << 5) | rd
 
 def enc_add_imm(rd, rn, imm):
-    assert 0 <= imm < 0x1000
+    if not 0 <= imm < 0x1000: raise ValueError(f"enc_add_imm: immediate {imm:#x} does not fit")
     return 0x91000000 | (imm << 10) | (rn << 5) | rd
 
 def find_all(d, needle):

@@ -164,7 +164,8 @@ def stage_mount(mnt, mode, relay, ecid):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'install'
-    assert mode in ('install', 'remove')
+    if mode not in ('install', 'remove'):
+        sys.exit(f"!! mk_setuprd: unknown mode {mode!r} (expected install or remove)")
     relay = USBRELAY if RELAY else None
     ecid = os.environ.get('OSB_SETUP_ECID', '').strip()
     if ecid:
@@ -203,7 +204,8 @@ def main():
     # trust cache v1: version, uuid[16], count, entries of cdhash[20] + hash_type + flags
     tc = IM4P(open(osbcfg.ipsw('RestoreTrustCache'), 'rb').read()).payload.output().data
     ver, = struct.unpack_from('<I', tc, 0); n, = struct.unpack_from('<I', tc, 20)
-    assert ver == 1 and len(tc) == 24 + 22 * n, f"unexpected trust cache v{ver} len {len(tc)}"
+    if ver != 1 or len(tc) != 24 + 22 * n:
+        sys.exit(f"!! RestoreTrustCache: unexpected trust cache v{ver} len {len(tc)} (want v1)")
     ents = [tc[24 + 22 * i:24 + 22 * (i + 1)] for i in range(n)]
     for path in ([relay] if relay else []) + [RDSETUP]:
         e = cdhash(path) + b'\x02\x00'
