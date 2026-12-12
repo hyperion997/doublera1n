@@ -155,6 +155,43 @@ def patch_security_props(d, log):
         p32(d, o, 0x52802020)          # mov w0, #0x0101 -> check applies, expected 1
     log.append(f"CPRO/CSEC     @0x{site:x}: boot-state getters -> expect production (1, 1)")
 
+# ---------------------------------------------------------------- 1d. manifest property compare
+def patch_manifest_props(d, log):
+    """Accept the boot-manifest properties whose value is a payload digest.
+
+    After CSEC/CPRO are fixed the walk still compares DGST against a hash of the payload it is about
+    to boot (and BNCH against the manifest hash).  A patched kernel/DeviceTree/ramdisk hashes to
+    something the ticket never signed, so the real chain would abort at 0x4004000b right after the
+    security check.  Both compares are BLs into one helper that takes the fourcc in W1 (DGST and
+    BNCH are the only two callers); stub its entry so the walk records "property matches" for both.
+    BNCH already matched, and DGST is the check the patch bypass exists to cover.
+    """
+    def movz(rd, imm): return 0x52800000 | ((imm & 0xFFFF) << 5) | rd
+    def movk(rd, imm, hw): return 0x72800000 | (hw << 21) | ((imm & 0xFFFF) << 5) | rd
+
+    def targets_for(pair):
+        out = set()
+        for o in range(0, len(d) - 16, 4):
+            if u32(d, o) != pair[0] or u32(d, o + 4) != pair[1]:
+                continue
+            for k in range(2, 5):
+                w = u32(d, o + 4 * k)
+                if w >> 26 == 0x25:
+                    out.add(o + 4 * k + (((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4)
+                    break
+        return out
+
+    dgst = targets_for((movz(1, 0x5354), movk(1, 0x4447, 1)))
+    bnch = targets_for((movz(1, 0x4348), movk(1, 0x424e, 1)))
+    common = sorted(dgst & bnch)
+    if len(common) != 1 or u32(d, common[0]) not in (0xD503233F, 0xD503237F):
+        raise SystemExit(f"manifest props: DGST sites {sorted(map(hex, dgst))}, "
+                         f"BNCH sites {sorted(map(hex, bnch))}")
+    entry = common[0]
+    p32(d, entry, 0x52800000)          # mov w0, #0
+    p32(d, entry + 4, 0xD65F03C0)      # ret
+    log.append(f"manifest props @0x{entry:x}: digest/manifest compare -> mov w0,#0 ; ret")
+
 # ---------------------------------------------------------------- 2. boot-args
 def bootargs_slot(d, size):
     """A place for the boot-args literal in the mBoot header's alignment gap.
@@ -355,6 +392,7 @@ def main():
     patch_validate(d, log)
     patch_digest_verify(d, log)
     patch_security_props(d, log)
+    patch_manifest_props(d, log)
     slot = patch_bootargs(d, a.boot_args, log)
     if not a.no_fsboot: patch_fsboot_cmd(d, log)
     if a.local and not a.clear_remote: patch_local_boot(d, log)

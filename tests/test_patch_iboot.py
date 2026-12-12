@@ -133,6 +133,39 @@ class SecurityMode(unittest.TestCase):
             patch_iboot.patch_security_props(d, [])
 
 
+class ManifestProps(unittest.TestCase):
+    """DGST and BNCH are the two callers of one named-property compare helper."""
+
+    @staticmethod
+    def bl(pc, target):
+        imm = (target - pc) >> 2
+        return 0x94000000 | (imm & 0x3FFFFFF)
+
+    def make(self):
+        d = bytearray(b'\0' * 0x2000)
+        entry = 0x1000
+        struct.pack_into('<I', d, entry, 0xD503233F)                       # pacibsp
+        for at, lo, hi in ((0x40, 0x4348, 0x424e), (0x200, 0x5354, 0x4447)):   # BNCH, DGST
+            struct.pack_into('<I', d, at, 0x52800000 | (lo << 5) | 1)
+            struct.pack_into('<I', d, at + 4, 0x72800000 | (1 << 21) | (hi << 5) | 1)
+            struct.pack_into('<I', d, at + 8, self.bl(at + 8, entry))
+        return d, entry
+
+    def test_stubs_the_shared_helper(self):
+        d, entry = self.make()
+        log = []
+        patch_iboot.patch_manifest_props(d, log)
+        self.assertEqual(struct.unpack_from('<I', d, entry)[0], 0x52800000)   # mov w0, #0
+        self.assertEqual(struct.unpack_from('<I', d, entry + 4)[0], 0xD65F03C0)
+        self.assertIn('digest/manifest compare', log[0])
+
+    def test_one_caller_missing_fails_loudly(self):
+        d, _ = self.make()
+        struct.pack_into('<I', d, 0x208, 0xD503201F)   # DGST pair no longer calls the helper
+        with self.assertRaises(SystemExit):
+            patch_iboot.patch_manifest_props(d, [])
+
+
 class DigestVerify(unittest.TestCase):
     BODY = bytes.fromhex("7fc200f1680400540a0440395f0500712101005401200591")
 

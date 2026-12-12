@@ -808,7 +808,7 @@ def prepare_iboot(ws):
     # cache marker: a borrowed chain (24B156) must not reuse the profile build's (24B119) patched iBoots;
     # the revision suffix forces existing output to be re-patched when a patch is added or changed
     marker = ws.p('out/iBoot.chain-build')
-    want = (ws.state.get('chain_build') or ws.profile['build']) + '/p3'
+    want = (ws.state.get('chain_build') or ws.profile['build']) + '/p4'
     force = not (os.path.exists(marker) and open(marker).read().strip() == want)
     if force:
         for out in ('iBoot.min.raw', 'iBoot.osb.raw'):
