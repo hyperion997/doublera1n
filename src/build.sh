@@ -21,7 +21,7 @@ sign_native() {
 import os, sys
 src, path, identifier = sys.argv[1:4]
 entitlements = sys.argv[4] if len(sys.argv) > 4 else None
-sys.path.insert(0, os.path.join(src, 'lib'))
+sys.path.insert(0, os.path.join(src, '..', 'lib'))
 import codesign
 codesign.sign_file(path, identifier, entitlements)
 PY
