@@ -415,17 +415,35 @@ class Serial:
             self.fd = None
         return b''
 
-    def wait_for(self, needles, timeout, progress=None):
-        """Pump until one of needles (bytes) appears in the accumulated buffer; returns it or None."""
+    def wait_for(self, needles, timeout, progress=None, fail=()):
+        """Pump until one of needles (bytes) appears in the accumulated buffer; returns it or None.
+        A marker from `fail` (e.g. a kernel panic) also returns immediately, so callers can report it
+        instead of waiting out the full timeout."""
         t0 = time.time()
         while time.time() - t0 < timeout:
             self.pump(1.0)
             for n in needles:
                 if n in self.buf:
                     return n
+            for f in fail:
+                if f in self.buf:
+                    return f
             if progress:
                 progress(self.buf)
         return None
+
+    def close(self):
+        """Release the port (and its log file) so the next stage can open it again."""
+        if self.ser is not None:
+            try: self.ser.close()
+            except Exception: pass
+            self.ser = None
+        if self.fd is not None:
+            try: os.close(self.fd)
+            except OSError: pass
+            self.fd = None
+        try: self.log.close()
+        except Exception: pass
 
 # ----------------------------------------------------------------------------------------------- ssh
 SSH_PORT = int(os.environ.get('OSB_SSH_PORT', '2222'))
@@ -484,14 +502,20 @@ class SSH:
         return run('scp', '-r', *self._base(), '-P', SSH_PORT, src, f'root@localhost:{dst}', check=check,
                    capture=True)
 
-    def wait(self, timeout=600):
+    def wait(self, timeout=600, tick=None):
+        """Wait for SSH, calling tick() between attempts. tick() may return False to stop early (used
+        to watch the UART for a kernel panic while waiting)."""
         t0 = time.time()
         while time.time() - t0 < timeout:
+            if tick is not None and tick() is False:
+                return False
             self._iproxy()
             r = subprocess.run(['ssh', *self._base(), '-p', str(SSH_PORT), 'root@localhost', 'echo ok'],
                                capture_output=True, text=True, timeout=30)
             if r.returncode == 0 and 'ok' in r.stdout:
                 return True
+            if tick is not None and tick() is False:
+                return False
             time.sleep(5)
         return False
 
@@ -551,22 +575,59 @@ class SerialFileTail:
             self.buf += d; return d
         time.sleep(secs); return b''
 
-    def wait_for(self, needles, timeout, progress=None):
+    def wait_for(self, needles, timeout, progress=None, fail=()):
         t0 = time.time()
         while time.time() - t0 < timeout:
             self.pump(1.0)
             for n in needles:
                 if n in self.buf:
                     return n
+            for f in fail:
+                if f in self.buf:
+                    return f
             if progress:
                 progress(self.buf)
         return None
+
+    def close(self):
+        try: self.f.close()
+        except Exception: pass
 
 def serial_source(logpath):
     ext = os.environ.get('DUALBOOT_SERIAL_LOG')
     if ext:
         return SerialFileTail(ext)
     return Serial(logpath)
+
+# ----------------------------------------------------------------------------------------------- boot diagnostics
+# Only messages that always mean the boot has stopped. `panic(cpu` is XNU's panic header; iBoot can also
+# print it when the kernel returns. AMFI failures are not a kernel panic, but they mean the boot cannot reach
+# userland (setup ramdisk or OS B), so both setup_boot and the OS B watcher treat them as fatal too.
+PANIC_MARKERS = (b'panic(cpu ', b'Kernel panic', b'Debugger called:')
+SETUP_FAILURE_MARKERS = PANIC_MARKERS + (b'AMFI: code signature validation failed',)
+
+def boot_failure(buf, markers=PANIC_MARKERS):
+    """(marker, offset) of the first fatal boot message in buf, or None."""
+    best = None
+    for m in markers:
+        i = buf.find(m)
+        if i >= 0 and (best is None or i < best[1]):
+            best = (m, i)
+    return best
+
+def boot_failure_text(buf, marker, start=None, before=400, after=6000):
+    """The panic/AMFI block around `marker`, decoded from the raw UART bytes for the console."""
+    if start is None:
+        start = buf.find(marker)
+    if start < 0:
+        return ''
+    chunk = buf[max(0, start - before):start + after].decode('latin1').replace('\r', '')
+    return '\n'.join(l.rstrip() for l in chunk.splitlines() if l.strip())
+
+def log_tail(buf, n=40):
+    """The last `n` non-empty UART lines - used when a boot times out without a known marker."""
+    lines = [l.rstrip() for l in buf.decode('latin1').replace('\r', '').splitlines() if l.strip()]
+    return '\n'.join(lines[-n:])
 
 # ----------------------------------------------------------------------------------------------- ticket from UART
 def parse_ticket(log_bytes):

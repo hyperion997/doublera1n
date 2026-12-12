@@ -1,0 +1,49 @@
+"""Tests for the UART boot-failure helpers in lib/common.py."""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'lib'))
+
+import common  # noqa: E402
+
+
+class BootFailure(unittest.TestCase):
+    def test_clean_log_has_no_failure(self):
+        self.assertIsNone(common.boot_failure(b'iBoot: starting\r\n[rdsetup] OK\r\n'))
+
+    def test_first_marker_wins(self):
+        buf = b'AMFI: code signature validation failed\r\nlater\r\npanic(cpu 0 caller 0xfffffff0)\r\n'
+        self.assertEqual(common.boot_failure(buf), (b'panic(cpu ', 47))
+        self.assertEqual(common.boot_failure(buf, common.SETUP_FAILURE_MARKERS),
+                         (b'AMFI: code signature validation failed', 0))
+
+    def test_amfi_is_not_a_kernel_panic(self):
+        buf = b'AMFI: code signature validation failed\r\n'
+        self.assertIsNone(common.boot_failure(buf, common.PANIC_MARKERS))
+
+    def test_panic_is_found_after_earlier_output(self):
+        buf = b'boot noise\r\npanic(cpu 1 caller 0xfffffff0): userspace watchdog\r\n'
+        marker, off = common.boot_failure(buf)
+        self.assertEqual(marker, b'panic(cpu ')
+        self.assertEqual(off, len(b'boot noise\r\n'))
+
+    def test_failure_text_is_decoded_and_trimmed(self):
+        buf = (b'line before\r\npanic(cpu 0 caller 0xfffffff0)\r\n  Kernel panic detail\r\n\r\n'
+               b'Debugger called: <panic>\r\nline after\r\n')
+        text = common.boot_failure_text(buf, b'panic(cpu ')
+        self.assertIn('line before', text)
+        self.assertIn('panic(cpu 0 caller 0xfffffff0)', text)
+        self.assertIn('Kernel panic detail', text)
+        self.assertNotIn('\r', text)
+        self.assertNotIn('\n\n', text)
+
+    def test_log_tail_keeps_last_non_empty_lines(self):
+        buf = b''.join(b'line %d\r\n' % i for i in range(50)) + b'\r\n'
+        lines = common.log_tail(buf, 3).splitlines()
+        self.assertEqual(lines, ['line 47', 'line 48', 'line 49'])
+
+
+if __name__ == '__main__':
+    unittest.main()

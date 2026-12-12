@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(ROOT, 'lib'))
 from common import (serial_source, parse_ticket, SerialFileTail,
                     say, warn, die, run, ask, host_check, irec_query, wait_dfu, board_of,
                     list_profiles, find_profile, Workspace, SSH, SSH_PORT, device_udid, usbmux_info, pair_device,
+                    PANIC_MARKERS, SETUP_FAILURE_MARKERS, boot_failure, boot_failure_text, log_tail,
                     IS_WINDOWS, IS_MACOS, WORKROOT, LIB, PAYLOAD, BOARD_PRODUCTS, BOARD_HELP)
 from apfs import reader as apfs, stage as apfs_stage
 
@@ -71,6 +72,71 @@ def current_device(allow_ibec=True):
         return q, True
     return wait_dfu(pwned=True), False
 
+def uart_log(ser, fallback):
+    """Path of the log file behind a serial_source() result."""
+    return (getattr(getattr(ser, 'log', None), 'name', None) or
+            getattr(getattr(ser, 'f', None), 'name', None) or fallback)
+
+def open_uart(ws, label):
+    """The pwned-DFU board's UART, or (None, logpath) when this host has none. A normal boot does not
+    require it (SSH is enough); setup_boot opens the port itself because rdsetup's result comes over it."""
+    logpath = ws.p('logs', f'{label}-{time.strftime("%Y%m%d-%H%M%S")}.log')
+    try:
+        ser = serial_source(logpath)
+        if not isinstance(ser, SerialFileTail) and not ser.available():
+            ser = None
+    except OSError as e:
+        warn(f"UART log not available ({e}) - waiting for SSH only")
+        ser = None
+    return ser, (uart_log(ser, logpath) if ser else logpath)
+
+def run_boot_chain(ws, args=(), ser=None):
+    """Run lib/boot_chain.py while draining the UART. boot_chain sleeps between stages, and a panic printed
+    in those seconds would otherwise sit in the USB-serial buffer (or be dropped) until it returns."""
+    p = subprocess.Popen([sys.executable, os.path.join(LIB, 'boot_chain.py'), *args], env=ws.env())
+    try:
+        while p.poll() is None:
+            if ser is not None:
+                ser.pump(0.2)
+            else:
+                time.sleep(0.2)
+    except BaseException:
+        p.terminate(); p.wait()
+        raise
+    return p.returncode
+
+def wait_for_second_data(ws, ecid, timeout=300, ser=None, logpath=''):
+    """Wait for 2nd Data's SSH while watching the UART. A kernel panic is printed and aborts the wait
+    instead of hiding behind the SSH timeout. Returns the UDID, or None if SSH never came up."""
+    panicked = []
+    def tick():
+        if ser is None:
+            return True
+        ser.pump(0.2)
+        f = boot_failure(ser.buf, SETUP_FAILURE_MARKERS)
+        if f:
+            panicked.append(f)
+            return False
+        return True
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if tick() is False:
+            break
+        udid = device_udid(ecid)
+        if udid:
+            left = max(5, int(timeout - (time.time() - t0)))
+            if SSH(ws, udid).wait(timeout=min(30, left), tick=tick if ser else None):
+                return udid
+        if tick() is False:
+            break
+        time.sleep(2)
+    if panicked:
+        marker, start = panicked[0]
+        print(boot_failure_text(ser.buf, marker, start))
+        what = "kernel panic" if marker in PANIC_MARKERS else "code-signing failure"
+        die(f"2nd Data {what} during boot - full log: {logpath}")
+    return None
+
 # ------------------------------------------------------------------------------------------- boot
 def cmd_boot(a):
     check_windows_dfu()
@@ -94,28 +160,34 @@ def cmd_boot(a):
                     "More -> Select iOS version.")
         die(f"the iPhone was last seen running iOS {sel.get('version', '')} ({sel['build']}), 2nd Data is built for "
             f"{ws.profile['build']} - not booting a mismatched kernel/System. If stock iOS was updated: {hint}")
+    if getattr(a, 'uart_ready', False):
+        ser, logpath = a.uart, a.uart_log
+    else:
+        ser, logpath = open_uart(ws, 'boot')
+        a.uart, a.uart_log, a.uart_ready = ser, logpath, True
     say("Boot 2nd Data ..." + (" (iBEC already running - continuing from the firmware stage)" if resume else ""))
     args = ['--osbjb'] + (['--resume'] if resume else [])
-    r = run(sys.executable, os.path.join(LIB, 'boot_chain.py'), *args, env=ws.env(), check=False)
-    if r.returncode:
+    r = run_boot_chain(ws, args, ser)
+    if r:
         retry = 'boot.cmd' if IS_WINDOWS else './boot.sh'
         die(f"sending the boot chain failed - put the phone back into pwned DFU and run {retry} again")
     ws.state['last_boot'] = time.strftime('%Y-%m-%d %H:%M:%S'); ws.save()
     if a.no_wait:
-        say("Chain sent. 2nd Data is booting."); return
+        say("Chain sent. 2nd Data is booting.")
+        if ser: say(f"UART log: {logpath}")
+        return
     say("Waiting for 2nd Data (SSH) ...")
-    udid = None
-    for _ in range(90):
-        udid = device_udid(q['ECID'])
-        if udid: break
-        time.sleep(2)
-    ssh = SSH(ws, udid) if udid else None
-    if ssh and ssh.wait(timeout=300):
+    if wait_for_second_data(ws, q['ECID'], 300, ser, logpath):
         say("2nd Data is up. Jailbreak ready (SSH: ./dualboot.py ssh).")
         retry = 'boot.cmd' if IS_WINDOWS else './boot.sh'
         say(f"A normal reboot returns to stock iOS. To boot 2nd Data again: pwned DFU -> {retry}")
     else:
-        warn("no SSH after 5 minutes - check the screen (verbose boot) or the UART log")
+        if ser:
+            tail = log_tail(ser.buf)
+            if tail: print(tail)
+            warn(f"no SSH after 5 minutes - last UART lines above; full log: {logpath}")
+        else:
+            warn("no SSH after 5 minutes - check the screen (verbose boot) or connect the UART")
 
 # ------------------------------------------------------------------------------------------- status / doctor
 def cmd_status(a):
@@ -623,13 +695,15 @@ def build_setup_chain(ws, mode):
 
 def setup_boot(ws, mode):
     """Boot the setup ramdisk and follow rdsetup on the UART. Returns the captured bytes."""
-    ser = serial_source(ws.p('logs', f'setup-{mode}-{time.strftime("%Y%m%d-%H%M%S")}.log'))
+    logpath = ws.p('logs', f'setup-{mode}-{time.strftime("%Y%m%d-%H%M%S")}.log')
+    ser = serial_source(logpath)
+    logpath = uart_log(ser, logpath)
     if not isinstance(ser, SerialFileTail) and not ser.available():
         die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
             "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
     say("boot setup ramdisk ...")
-    r = run(sys.executable, os.path.join(LIB, 'boot_chain.py'), env=ws.env(), check=False)
-    if r.returncode:
+    r = run_boot_chain(ws, (), ser)
+    if r:
         die("sending the setup chain failed - put the phone back into pwned DFU and retry")
     done = [b'SETUP DONE', b'SETUP FAILED'] if mode == 'install' else [b'REMOVE DONE', b'REMOVE FAILED']
     say(f"waiting for rdsetup ({'create DataB + copy data + read the APTicket' if mode == 'install' else 'delete DataB'}) "
@@ -638,14 +712,22 @@ def setup_boot(ws, mode):
     def progress(buf):
         if time.time() - last[0] > 30:
             last[0] = time.time(); print("   ... ", (buf[-120:].decode('latin1').strip().splitlines() or [''])[-1][:110])
-    hit = ser.wait_for(done, timeout=1800, progress=progress)
+    hit = ser.wait_for(done, timeout=1800, progress=progress, fail=SETUP_FAILURE_MARKERS)
     if hit is None:
-        die("no rdsetup result on the UART after 30 minutes")
+        tail = log_tail(ser.buf)
+        if tail:
+            print(tail)
+        die(f"no rdsetup result on the UART after 30 minutes - full log: {logpath}")
+    if hit in SETUP_FAILURE_MARKERS:
+        print(boot_failure_text(ser.buf, hit))
+        what = "kernel panic" if hit in PANIC_MARKERS else "code-signing failure"
+        die(f"{what} during the {mode} boot - full log: {logpath}")
     for l in ser.buf.decode('latin1').splitlines():
         if '[rdsetup]' in l and 'TICKET' not in l and 'TKT' not in l:
             print('    ' + l.strip()[:150])
     if hit.endswith(b'FAILED'):
-        die("rdsetup reported an error (see above) - nothing else was changed")
+        die(f"rdsetup reported an error (see above) - nothing else was changed (full log: {logpath})")
+    ser.close()
     return ser.buf
 
 def cmd_install(a):
@@ -723,16 +805,15 @@ def cmd_install(a):
         os2_resign(ws)
     say("Setup done. Hold the buttons to reset the phone, then put it back into pwned DFU for the first 2nd Data boot.")
     q = wait_dfu(pwned=True)
+    ser, logpath = open_uart(ws, 'firstboot')
+    a.uart, a.uart_log, a.uart_ready = ser, logpath, True
     a.no_wait = True
-    cmd_boot(a)
+    cmd_boot(a)                      # keep the same UART open: the first OS B boot is watched below
     say("First boot: jbloader installs the bootstrap, SSH and activation (~2-3 minutes) ...")
-    udid = None
-    for _ in range(150):
-        udid = device_udid(q['ECID'])
-        if udid: break
-        time.sleep(2)
-    if not udid or not SSH(ws, udid).wait(timeout=900):
-        die("2nd Data did not come up on SSH - check the screen (verbose boot). Once it is up, run: ./dualboot.py provision")
+    if not wait_for_second_data(ws, q['ECID'], 900, ser, logpath):
+        hint = f"\n    full log: {logpath}" if ser else ""
+        die("2nd Data did not come up on SSH - check the screen (verbose boot). Once it is up, run: "
+            "./dualboot.py provision" + hint)
     a.ecid = q['ECID']
     cmd_provision(a)
     say("DONE. Finish Setup on the phone (Wi-Fi, Apple ID ...). Reboot = stock iOS; 2nd Data again: pwned DFU -> ./boot.sh")
