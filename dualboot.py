@@ -651,7 +651,6 @@ def _prepare_rootfs_native(ws, ipsw, dmg=None):
     Extracting staged_system_apps (~1.2 GB) to NTFS would lose the executable bits and make a second copy;
     only the launchd job cache and the stock daemons (for profile generation) are materialised.
     """
-    xpc = 'System/Library/xpc/launchd.plist'
     need = [p.lstrip('/') for _, p, _ in DAEMONS] + ['System/Library/xpc']
     cached = apfs_source(ws)
     staged = os.path.isdir(ws.p('rootfs/private/var/staged_system_apps'))
@@ -812,8 +811,7 @@ def setup_boot(ws, mode):
     if not isinstance(ser, SerialFileTail) and not ser.available() and relay is None:
         die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
             "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
-    q = irec_query() or {}
-    resume = q.get('MODE') == 'Recovery' and 'NONC' in q and 'PWND' not in q
+    _, resume = current_device()      # keeps looking briefly, like cmd_install/cmd_boot, for a re-enumerating device
     if resume and chain_needs_pwn(ws, 'chain'):
         say("the last setup chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
         wait_dfu(pwned=True); resume = False

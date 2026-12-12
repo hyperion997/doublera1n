@@ -524,6 +524,22 @@ class DMG(unittest.TestCase):
                 padded = data + b'\0' * (parts[0].size - len(data))
                 self.assertEqual(out.getvalue(), padded)
 
+    def test_seekable_reader_reads_across_chunks(self):
+        # open_image() reads DMG-backed APFS through the seekable view; its read() indexes the chunk table
+        data = bytes((i * 7) & 0xFF for i in range(150000))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'test.dmg')
+            build_dmg(path, 'Apple_APFS', data)
+            with dmg.DMG(path) as image:
+                part = image.partitions[0]
+                reader = image.open_partition(part, seekable=True)
+                padded = data + b'\0' * (part.size - len(data))
+                self.assertEqual(reader.read(len(padded)), padded)
+                reader.seek(400)
+                self.assertEqual(reader.read(300), padded[400:700])
+                reader.seek(-100, 2)
+                self.assertEqual(reader.read(), padded[-100:])
+
     def test_not_a_dmg(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, 'plain.bin')

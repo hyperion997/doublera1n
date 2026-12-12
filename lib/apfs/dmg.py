@@ -12,6 +12,7 @@ a data fork of compressed chunks. Each `mish` block describes a partition; its c
 `DMG.open_partition()` returns a sequential reader over one partition, which is what the native APFS path
 feeds into `reader.Container`. Nothing here is macOS-specific.
 """
+import bisect
 import bz2
 import io
 import lzma
