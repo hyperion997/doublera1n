@@ -257,6 +257,18 @@ def irec_command(cmd, may_disconnect=False, boot_args=None):
                             d.send_command(f'setenvnp boot-args {boot_args}')
                         except Exception:
                             d.send_command(f'setenv boot-args {boot_args}')
+                        # iBoot protects some names (it stalls `setenv boot-breadcrumbs`), and a refused
+                        # boot-args boots a kernel with no rd=md0/-v: the panic then has no readable
+                        # output and costs a DFU cycle. Verify the write before the jump.
+                        try:
+                            readback = d.getenv('boot-args')
+                        except Exception:
+                            readback = None
+                        if readback is not None:
+                            got = bytes(readback).decode('ascii', 'replace').strip('\x00').strip()
+                            if got != boot_args.strip():
+                                return False, f'boot-args did not stick: iBoot has {got!r}'
+                            print(f'   boot-args verified: {got}', flush=True)
                 d.send_command(cmd, b_request=1 if word in BOOT_COMMANDS else 0)
                 if word == 'go':
                     try:

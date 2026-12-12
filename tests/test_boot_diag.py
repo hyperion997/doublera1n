@@ -143,13 +143,22 @@ class BootxWatch(unittest.TestCase):
         self.assertIsNone(back)
         self.assertIn('USB dropped', self.log)
 
-    def test_return_needs_two_consecutive_hits(self):
+    def test_return_must_hold_for_a_second(self):
         # a single descriptor read during iBoot teardown must not be reported as an arrival
         left, back = self.watch([True, False, True, False, True, True])
         self.assertIsNotNone(left)
         self.assertIsNotNone(back)
         self.assertGreater(back, left)
         self.assertIn('USB back', self.log)
+
+    def test_a_150ms_teardown_blip_is_still_a_jump(self):
+        # the 14:03 run: iBEC dropped at 1.01 s, re-enumerated for ~150 ms, then the kernel took the CPU.
+        # Three polls of presence are a teardown blip, not a return to the prompt.
+        left, back = self.watch([True, False, True, True, True, False])
+        self.assertIsNotNone(left)
+        self.assertIsNone(back)
+        self.assertIn('USB dropped', self.log)
+        self.assertNotIn('USB back', self.log)
 
 
 class TryCmd(unittest.TestCase):

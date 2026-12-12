@@ -200,29 +200,33 @@ def present():
     finally:
         usb.util.dispose_resources(d)
 
-def watch_usb(timeout=30.0, step=0.05):
+def watch_usb(timeout=30.0, step=0.05, settle=1.0):
     """After bootx the device either stays (iBoot refused and never jumped) or leaves USB for a while
     (iBoot jumped). Returns (left, back) in seconds after bootx; left=None means it never left.
     Polling at 50 ms matters: a refused bootx and a panic-and-return both end at the Recovery prompt,
-    but only the second one drops USB first."""
+    but only the second one drops USB first. A return counts only after the device has been enumerated
+    continuously for `settle`: iBoot re-enumerates for ~100-200 ms while it tears its USB stack down,
+    and that blip must not be reported as "still at the prompt" (it turned the 14:03 jump into a false
+    refusal and cost a full DFU cycle)."""
     t0 = time.time()
     left = back = None
     seen = 0
+    need = max(1, int(round(settle / step)))
     while time.time() - t0 < timeout:
         try:
             here = present()
         except usb.core.USBError:
             here = False                   # mid-reset the device reads as absent, which is the answer
         if not here:
-            seen = 0
+            seen = 0                       # only a run of hits counts: a gap restarts the count
             if left is None:
                 left = time.time() - t0
                 print(f"   +{left:5.2f}s  USB dropped - iBoot is jumping", flush=True)
         elif left is not None:
             seen += 1
-            if seen >= 2:                  # two hits: a transient descriptor read is not an arrival
+            if seen >= need:               # sustained presence: a real arrival, not a blip
                 back = time.time() - t0
-                print(f"   +{back:5.2f}s  USB back", flush=True)
+                print(f"   +{back:5.2f}s  USB back and holding", flush=True)
                 break
         time.sleep(step)
     return left, back
@@ -373,6 +377,9 @@ def stages_from_firmware():
     ok, err = common.irec_command('bootx', may_disconnect=True, boot_args=boot_args)
     if not ok:
         print(f"   bootx: {err}", flush=True)
+        if err.startswith('boot-args'):
+            sys.exit("!! not jumping - iBoot would boot the kernel without rd=md0/-v "
+                     "(fix the setenv, then retry from the iBEC that is still up)")
     left, back = watch_usb()
     if left is None:
         print("   verdict: USB never dropped - iBoot refused bootx before the jump", flush=True)
