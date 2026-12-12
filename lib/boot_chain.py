@@ -130,6 +130,16 @@ def show_env(names):
         text = ''.join(chr(c) if 32 <= c < 127 else f'\\x{c:02x}' for c in v)
         print(f"   {name} = {text[:160]}", flush=True)
 
+def show_prev_panic():
+    """A panic survives in NVRAM (`panic` env) across a power cycle; iBoot is the only reader while
+    the framebuffer console shows nothing but a cursor. Print it before this run overwrites it."""
+    raw = getenv('panic')
+    if raw is None:
+        return
+    text = bytes(raw).strip(b'\0').decode('ascii', 'replace').strip()
+    if text:
+        print(f"   NVRAM panic from the last run: {text[:600]}", flush=True)
+
 def crumb_probe(label):
     """Length and marker state of the breadcrumb buffer, so a replayed tail cannot masquerade as fresh."""
     raw = getenv('boot-breadcrumbs') or b''
@@ -367,6 +377,7 @@ def stages_from_firmware():
     send('SEP.img4', 'rsepfirmware')
     print(" - Kernelcache.img4", flush=True); upload('Kernelcache.img4')
     pre_crumbs = crumb_probe('before bootx')
+    show_prev_panic()
     print("[6] bootx", flush=True)
     # Restore ramdisks need the same boot-args MobileDevice uses. The OS B chain bakes its args into
     # iBoot.osb.raw instead, so it must not have restore args forced on it here.

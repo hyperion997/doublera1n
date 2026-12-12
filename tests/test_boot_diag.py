@@ -225,6 +225,25 @@ class CrumbMark(unittest.TestCase):
         self.assertEqual(raw, b'osb-mark 40040006')
         self.assertIn('before bootx: 17 bytes, marker present', out.getvalue())
 
+    def test_previous_panic_is_reported_when_iBoot_has_one(self):
+        # the white cursor on the iPad means the kernel console is alive; if the kernel panicked, the
+        # only readable copy is the NVRAM `panic` env, and the next boot is the last chance to read it
+        import boot_chain
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'getenv', return_value=b'panic: no root device\0'), \
+             contextlib.redirect_stdout(out):
+            boot_chain.show_prev_panic()
+        self.assertIn('NVRAM panic from the last run: panic: no root device', out.getvalue())
+
+    def test_no_previous_panic_prints_nothing(self):
+        import boot_chain
+        for value in (b'', b'\0', None):
+            out = io.StringIO()
+            with mock.patch.object(boot_chain, 'getenv', return_value=value), \
+                 contextlib.redirect_stdout(out):
+                boot_chain.show_prev_panic()
+            self.assertEqual(out.getvalue(), '')
+
     def test_verdict_dates_the_tail_from_the_pre_bootx_snapshot(self):
         import boot_chain
         pre = b'<BOOT> 3000c(rkrn) 40040006 <COMMIT>'
