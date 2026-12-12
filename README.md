@@ -125,8 +125,9 @@ SSH is tunnelled with `pymobiledevice3 usbmux forward`; `iproxy` is not needed. 
 result from the RP2350 UART when the board exposes the iPad's serial console (B4-style boards), or over the setup
 ramdisk's own USB relay otherwise. The relay (`src/rdsetup_usbrelay.c`) is built into `payload/setup` and staged by
 `mk_setuprd.py`; it turns the phone into a USB mux so the host can read rdsetup's output even on a Waveshare
-RP2350-USB-A board, which only exposes the usbliter8 exploit console. If Windows picks the wrong UART port (or the
-board has no UART), the relay is used automatically:
+RP2350-USB-A board, which only exposes the usbliter8 exploit console. The relay starts with the setup ramdisk, so a
+failure before that (iBoot/kernel panic) still needs a UART-capable board to read. If Windows picks the wrong UART
+port (or the board has no UART), the relay is used automatically:
 ```
 set OSB_SERIAL=COM5
 ```
