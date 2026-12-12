@@ -331,6 +331,40 @@ class TicketRequest(unittest.TestCase):
             self.assertTrue(calls)
 
 
+class NoUartSetup(unittest.TestCase):
+    """With no UART, setup_boot must read the rdsetup transcript from the USB relay and never require a port."""
+
+    def test_relay_only_setup(self):
+        class FakeRelay:
+            def __init__(self, ecid, mode, logpath):
+                self.prior = None
+                self.sent = False
+
+            def poll(self):
+                if self.sent:
+                    return b''
+                self.sent = True
+                return b'[rdsetup] run: /sbin/mount_apfs\nSETUP DONE\n'
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(dualboot, 'serial_source',
+                               side_effect=lambda log: common.NullSerial(log)), \
+             mock.patch('setup_usb.Relay', FakeRelay), \
+             mock.patch('setup_usb.ramdisk_uses_relay', return_value=True), \
+             mock.patch('setup_usb.enabled', return_value=True), \
+             mock.patch.object(dualboot, 'current_device', return_value=({}, False)), \
+             mock.patch.object(dualboot, 'run_boot_chain', return_value=(0, 'chain.log')):
+            os.makedirs(os.path.join(tmp, 'logs'))
+            ws = FakeWorkspace(tmp)
+            ws.ecid = '0012313e11e3c02e'
+            buf = dualboot.setup_boot(ws, 'install')
+        self.assertIn(b'SETUP DONE', buf)
+        self.assertIn(b'[rdsetup] run: /sbin/mount_apfs', buf)
+
+
 class NativeStream(unittest.TestCase):
     """native_stream pipes a tar from the image to the (local, here) receiving tar."""
 

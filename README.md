@@ -146,7 +146,9 @@ port (or the board has no UART), the relay is used automatically:
 ```
 set OSB_SERIAL=COM5
 ```
-Set `OSB_NO_USB_RELAY=1` to force the old direct-rdsetup/UART-only ramdisk.
+Set `DUALBOOT_NO_UART=1` on a board with no usable iPad UART: the host then never opens a COM port and relies on
+the USB relay for the setup transcript (the device must still be in pwned DFU for the chain itself). Set
+`OSB_NO_USB_RELAY=1` to force the old direct-rdsetup/UART-only ramdisk.
 
 If `ssh` refuses the workspace key as "too open" (Windows ACLs from copying the folder), restrict it to your account: `icacls <workspace>\out\osb_ssh\id_ed25519 /inheritance:r /grant:r "%USERNAME%:R"`.
 

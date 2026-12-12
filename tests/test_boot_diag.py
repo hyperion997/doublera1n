@@ -1,7 +1,9 @@
 """Tests for the UART boot-failure helpers in lib/common.py."""
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'lib'))
@@ -56,6 +58,21 @@ class BootFailure(unittest.TestCase):
 
     def test_rdsetup_stage_is_empty_before_rdsetup(self):
         self.assertEqual(common.rdsetup_stage(b'kernel noise\r\nTKT 00000 aabbcc 12345678\r\n'), '')
+
+
+class NoUartSource(unittest.TestCase):
+    def test_no_uart_returns_a_null_source_and_opens_no_com_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, 'uart.log')
+            with mock.patch.dict(os.environ, {'DUALBOOT_NO_UART': '1'}), \
+                 mock.patch.object(common, 'Serial', side_effect=AssertionError('opened a COM port')):
+                ser = common.serial_source(log)
+                self.assertIsInstance(ser, common.NullSerial)
+                self.assertFalse(ser.available())
+                self.assertEqual(ser.pump(0.01), b'')
+                self.assertEqual(ser.buf, b'')
+                ser.close()
+            self.assertTrue(os.path.exists(log))
 
 
 if __name__ == '__main__':

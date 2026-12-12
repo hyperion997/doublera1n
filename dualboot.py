@@ -116,6 +116,7 @@ def open_uart(ws, label):
     try:
         ser = serial_source(logpath)
         if not isinstance(ser, SerialFileTail) and not ser.available():
+            ser.close()
             ser = None
     except OSError as e:
         warn(f"UART log not available ({e}) - waiting for SSH only")
@@ -851,9 +852,14 @@ def setup_boot(ws, mode):
     relay = (Relay(ws.ecid, mode, relay_log)
              if ramdisk_uses_relay(ws, mode, relay_enabled()) else None)
     logs = f'{logpath}, {relay_log}' if relay else logpath
-    if not isinstance(ser, SerialFileTail) and not ser.available() and relay is None:
-        die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
-            "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
+    if not ser.available() and relay is None:
+        if os.environ.get('DUALBOOT_NO_UART') == '1':
+            die("DUALBOOT_NO_UART is set but the USB setup relay is disabled - unset OSB_NO_USB_RELAY "
+                "(or remove payload/setup/rdsetup_usbrelay) and rebuild the setup ramdisk")
+        die("no serial port and no USB setup relay - the setup result cannot be read.\n"
+            "    Rebuild the setup ramdisk with the relay, or connect a UART / set DUALBOOT_SERIAL_LOG")
+    if not ser.available():
+        say("no UART - reading the setup result over the USB relay only")
     _, resume = current_device()      # keeps looking briefly, like cmd_install/cmd_boot, for a re-enumerating device
     if resume and chain_needs_pwn(ws, 'chain'):
         say("the last setup chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
@@ -870,7 +876,8 @@ def setup_boot(ws, mode):
     say(f"waiting for rdsetup ({'create DataB + copy data + read the APTicket' if mode == 'install' else 'delete DataB'}) "
         f"- up to {timeout // 60} minutes; every [rdsetup] step is printed as it arrives ...")
     if relay:
-        say("reading its output over the USB relay as well (the Waveshare board has no iPad UART)")
+        say("reading its output over the USB relay" +
+            (" as well" if ser.available() else " (no UART needed)"))
     t0 = time.time()
     st = {'last_data': t0, 'last_beat': t0, 'last_rds': '', 'last_any': '', 'stalled': False}
 
@@ -1008,7 +1015,7 @@ def cmd_install(a):
             "Stopping (DataB was created but is unused; remove it with ./dualboot.py remove).")
     tkt, d = parse_ticket(buf)
     if tkt is None:
-        die(f"could not rebuild the APTicket from the UART ({d}) - run install again (DataB is kept)")
+        die(f"could not rebuild the APTicket from the device output ({d}) - run install again (DataB is kept)")
     open(ws.p('out/apticket.installed.der'), 'wb').write(tkt)
     say(f"installed APTicket: {d[:16]}... ({len(tkt)} bytes)")
     ws.state['setup'] = time.strftime('%Y-%m-%d %H:%M:%S'); ws.save()

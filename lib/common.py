@@ -642,7 +642,38 @@ class SerialFileTail:
         try: self.f.close()
         except Exception: pass
 
+class NullSerial:
+    """Same interface as Serial for a host with no UART at all: reads nothing and reports unavailable.
+    DUALBOOT_NO_UART=1 selects it so no COM port (e.g. the usbliter8 exploit console) is opened by mistake."""
+    def __init__(self, logpath):
+        self.log = open(logpath, 'ab', buffering=0); self.buf = b''
+
+    def available(self): return False
+
+    def pump(self, secs=1.0):
+        time.sleep(secs); return b''
+
+    def wait_for(self, needles, timeout, progress=None, fail=()):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            self.pump(1.0)
+            for n in needles:
+                if n in self.buf:
+                    return n
+            for f in fail:
+                if f in self.buf:
+                    return f
+            if progress:
+                progress(self.buf)
+        return None
+
+    def close(self):
+        try: self.log.close()
+        except Exception: pass
+
 def serial_source(logpath):
+    if os.environ.get('DUALBOOT_NO_UART') == '1':
+        return NullSerial(logpath)
     ext = os.environ.get('DUALBOOT_SERIAL_LOG')
     if ext:
         return SerialFileTail(ext)
