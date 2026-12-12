@@ -185,9 +185,16 @@ def main():
     print(f"== pre-check {board} ({product}) build {a.build}", flush=True)
 
     v = ipsw_version()
-    if not v: sys.exit(f"{R}ipsw (blacktop) not installed - run ./setup.sh{N}")
-    if v < IPSW_MIN: sys.exit(f"{R}ipsw {'.'.join(map(str, v))} is too old (need >= {'.'.join(map(str, IPSW_MIN))}): "
-                              f"brew upgrade blacktop/tap/ipsw{N}")
+    if not v:
+        hint = 'run setup.cmd' if os.name == 'nt' else 'run ./setup.sh'
+        sys.exit(f"{R}ipsw (blacktop) not installed - {hint}{N}")
+    if v < IPSW_MIN:
+        if os.name == 'nt':
+            hint = 'scoop update ipsw (or install the latest release from github.com/blacktop/ipsw/releases)'
+        else:
+            hint = 'brew upgrade blacktop/tap/ipsw'
+        sys.exit(f"{R}ipsw {'.'.join(map(str, v))} is too old (need >= {'.'.join(map(str, IPSW_MIN))}): "
+                 f"{hint}{N}")
     apple = apple_build(product, a.build)
     tmp = tempfile.mkdtemp(prefix='dualboot-precheck-')
     try:
