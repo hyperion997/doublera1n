@@ -240,6 +240,32 @@ def patch_manifest_props(d, log):
     p32(d, entry + 4, 0xD65F03C0)      # ret
     log.append(f"manifest props @0x{entry:x}: digest/manifest compare -> mov w0,#0 ; ret")
 
+# ---------------------------------------------------------------- 1e. crumb id salt (diagnostic)
+def patch_crumb_salt(d, log):
+    """Add 0x103 to every boot-breadcrumb id the image writes.
+
+    The boot-breadcrumbs buffer lives in NVRAM and survives reboots, so a refused bootx can leave a tail
+    byte-for-byte identical to the previous run's - and a genuine repeat failure is indistinguishable from
+    a replay.  The writer's prologue loads the event id into w19 (`mov x19, x0`); replacing that with
+    `add w19, w0, #0x103` makes every id this build writes differ from stock (0x40040006 -> 0x40040109),
+    so a shifted id in the tail proves bootx regenerated it during this run.  Diagnostics only:
+    flip the salt off for production chains or every recorded id stops matching CRUMB_EVENTS.
+    """
+    body = bytes.fromhex('7f2303d5ff4301d1f44f03a9fd7b04a9fd030191f30300aa')
+    hits = []
+    for off in find_all(d, body):
+        bl = u32(d, off + len(body))
+        ne = u32(d, off + len(body) + 4)
+        # the breadcrumb writer is the only copy that calls a helper and then branches on a flag (b.ne);
+        # the other six prologues are unrelated printf-style wrappers with a different second instruction
+        if bl >> 26 == 0x25 and ne & 0xFF00001F == 0x54000001:
+            hits.append(off)
+    if len(hits) != 1:
+        raise SystemExit(f"crumb salt: writer anchor count {len(hits)}")
+    o = hits[0] + len(body) - 4
+    p32(d, o, 0x11040C13)              # add w19, w0, #0x103
+    log.append(f"crumb salt    @0x{o:x}: event ids +0x103 (0x40040006 -> 0x40040109)")
+
 # ---------------------------------------------------------------- 2. boot-args
 def bootargs_slot(d, size):
     """A place for the boot-args literal in the mBoot header's alignment gap.
@@ -422,6 +448,7 @@ def main():
     ap.add_argument("--entry-src", default="kpf_entry.S", help="assembly for the boot_kernel entry hook")
     ap.add_argument("--entry-hook", action="store_true", help="patch at boot_kernel entry (before layout/lock)")
     ap.add_argument("--sepless", action="store_true", help="keep kernel.aks.*/kernel.sep.* records (SEP-less userland; SEP firmware still loaded)")
+    ap.add_argument("--crumb-salt", action="store_true", help="shift breadcrumb event ids so a trace is provably this run's (diagnostic)")
     ap.add_argument("--no-sep-load", action="store_true", help="skip loading sep-firmware (PANICS later in iBoot TZ setup 0x11cafc:530 - do not use)")
     ap.add_argument("--keep-cmds", action="store_true", help="never use the go / rsepfirmware bodies as caves (the iBSS->iBEC->bootx chain needs them)")
     ap.add_argument("--range", action="append", default=[], metavar="LO:HI", help="search range per --kpf (0:0 = kernel buffer)")
@@ -441,6 +468,7 @@ def main():
     patch_digest_verify(d, log)
     patch_security_props(d, log)
     patch_manifest_props(d, log)
+    if a.crumb_salt: patch_crumb_salt(d, log)
     tag_build_version(d, log)
     slot = patch_bootargs(d, a.boot_args, log)
     if not a.no_fsboot: patch_fsboot_cmd(d, log)

@@ -254,5 +254,36 @@ class DigestVerify(unittest.TestCase):
             patch_iboot.patch_digest_verify(d, [])
 
 
+class CrumbSalt(unittest.TestCase):
+    """--crumb-salt makes every breadcrumb id this build writes differ from stock."""
+
+    BODY = bytes.fromhex('7f2303d5ff4301d1f44f03a9fd7b04a9fd030191f30300aa')
+
+    def make(self):
+        d = bytearray(b'\0' * 0x200)
+        d[0x80:0x80 + len(self.BODY)] = self.BODY
+        struct.pack_into('<I', d, 0x80 + len(self.BODY), 0x94000288)          # bl helper
+        struct.pack_into('<I', d, 0x80 + len(self.BODY) + 4, 0x54000281)      # b.ne
+        return d
+
+    def test_writer_prologue_gets_the_offset(self):
+        d = self.make()
+        log = []
+        patch_iboot.patch_crumb_salt(d, log)
+        at = 0x80 + len(self.BODY) - 4
+        self.assertEqual(struct.unpack_from('<I', d, at)[0], 0x11040C13)   # add w19,w0,#0x103
+        self.assertIn('40040109', log[0])
+
+    def test_a_wrapper_without_the_flag_branch_is_not_the_writer(self):
+        d = self.make()
+        struct.pack_into('<I', d, 0x80 + len(self.BODY) + 4, 0xF81E83A8)      # no b.ne
+        with self.assertRaises(SystemExit):
+            patch_iboot.patch_crumb_salt(d, [])
+
+    def test_missing_writer_fails_loudly(self):
+        with self.assertRaises(SystemExit):
+            patch_iboot.patch_crumb_salt(bytearray(b'\0' * 0x200), [])
+
+
 if __name__ == '__main__':
     unittest.main()
