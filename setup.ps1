@@ -1,4 +1,7 @@
 $ErrorActionPreference = 'Stop'
+# PowerShell 7.3+ turns native-command stderr into terminating errors under 'Stop'; pip/scoop/python all
+# write progress or warnings there. Keep native exit codes authoritative.
+$PSNativeCommandUseErrorActionPreference = $false
 Set-Location $PSScriptRoot
 
 $script:ANSI = $false
@@ -83,7 +86,7 @@ if (-not (Get-Command ipsw -ErrorAction SilentlyContinue)) {
 }
 
 Step 'OpenSSH client + tar'
-foreach ($t in @('ssh', 'scp', 'tar')) {
+foreach ($t in @('ssh', 'scp', 'ssh-keygen', 'tar')) {
     if (-not (Get-Command $t -ErrorAction SilentlyContinue)) {
         $missing += "$t  (Settings > Apps > Optional features > OpenSSH Client; tar ships with Windows 10/11)"
     }
@@ -98,6 +101,9 @@ Step 'libusb / WinUSB (DFU + Recovery)'
 & $vpy -c "import usb.core; usb.core.find()" >$null 2>&1
 if ($LASTEXITCODE) {
     $missing += 'libusb/WinUSB: install libusb and bind the iPhone DFU/Recovery devices to WinUSB with Zadig (see README)'
+}
+if (-not (Test-Path (Join-Path $PSScriptRoot 'tools\usbliter8ctl'))) {
+    $missing += 'tools\usbliter8ctl is missing from this checkout (needed for pwned DFU)'
 }
 
 if ($missing.Count) {

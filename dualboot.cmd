@@ -35,12 +35,18 @@ echo    6  Select iOS version
 echo    7  Pre-check the selected build
 echo    8  iOS versions
 echo    9  2nd iOS ...                 (developing: boot/provision/remove/status)
+echo    I  Install / update 2nd Data  (installs or keeps DataB)
+echo    R  Remove 2nd Data             (phone in pwned DFU)
+echo    B  Rebuild 2nd Data artifacts
 echo    0  Quit
 echo.
 echo    Install/remove/rebuild use native APFS and sign the patched daemons
 echo    here. OSB_DAEMONS=<dir>\build\daemons reuses a daemon set instead.
 echo.
-choice /c 1234567890 /n /m "   Choose: "
+choice /c 1234567890IRB /n /m "   Choose: "
+if errorlevel 13 goto rebuild
+if errorlevel 12 goto remove
+if errorlevel 11 goto install
 if errorlevel 10 goto quit
 if errorlevel 9 goto os2
 if errorlevel 8 goto versions
@@ -63,6 +69,18 @@ cls
 echo.
 echo   Press any key to return to the menu ...
 pause >nul
+goto menu
+
+:install
+call :run install
+goto menu
+
+:remove
+call :run remove
+goto menu
+
+:rebuild
+call :run rebuild
 goto menu
 
 :provision
@@ -93,6 +111,7 @@ echo.
 echo.
 set "SEL="
 set /p "SEL=  Build number, or path to an .ipsw (Enter = detect from the iPhone): "
+set "SEL=%SEL:"=%"
 if "%SEL%"=="" (
     call :run select --auto
     goto menu

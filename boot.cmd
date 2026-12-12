@@ -15,5 +15,10 @@ if errorlevel 1 (
     if errorlevel 1 exit /b 1
 )
 
-"%PY%" dualboot.py boot %*
+if not "%~1"=="" (
+    "%PY%" dualboot.py %*
+    exit /b %errorlevel%
+)
+
+"%PY%" dualboot.py boot
 exit /b %errorlevel%

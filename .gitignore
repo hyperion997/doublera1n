@@ -2,3 +2,9 @@
 __pycache__/
 *.pyc
 .DS_Store
+SESSION_CHECKPOINT.md
+profiles/j181ap-24B156/
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
