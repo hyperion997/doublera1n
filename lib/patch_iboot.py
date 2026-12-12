@@ -150,10 +150,35 @@ def patch_security_props(d, log):
              and is_bl(u32(d, o + 8)) and is_strh(u32(d, o + 12), 0x6a)]
     if len(sites) != 1:
         raise SystemExit(f"security props: sites {list(map(hex, sites))}")
-    site = sites[0]
-    for o in (site, site + 8):
+    # still keep the stored expectation at production: a different consumer may use it on NAND boot
+    for o in (sites[0], sites[0] + 8):
         p32(d, o, 0x52802020)          # mov w0, #0x0101 -> check applies, expected 1
-    log.append(f"CPRO/CSEC     @0x{site:x}: boot-state getters -> expect production (1, 1)")
+    log.append(f"CPRO/CSEC     @0x{sites[0]:x}: boot-state getters -> expect production (1, 1)")
+
+    # the walk compares against its own record, not that getter pair: make the two bool compares accept
+    # `mov w0,'CPRO'/'CSEC' ; ldr x1,[sp,#0x28] ; bl compare ; mov x20,x0 ; cbz w0, success`
+    def movz(rd, imm): return 0x52800000 | ((imm & 0xFFFF) << 5) | rd
+    def movk(rd, imm, hw): return 0x72800000 | (hw << 21) | ((imm & 0xFFFF) << 5) | rd
+    bools = []
+    for o in range(0, len(d) - 24, 4):
+        if u32(d, o) & 0xFFE0001F != movz(0, 0) or u32(d, o + 4) & 0xFFE0001F != movk(0, 0, 1):
+            continue
+        if u32(d, o + 8) != 0xF94017E1 or u32(d, o + 16) != 0xAA0003F4 or u32(d, o + 12) >> 26 != 0x25:
+            continue
+        w = u32(d, o + 20)
+        if w & 0xFF00001F != 0x34000000:
+            continue
+        name = ((u32(d, o) >> 5) & 0xFFFF) | (((u32(d, o + 4) >> 5) & 0xFFFF) << 16)
+        if name not in (0x4350524F, 0x43534543):     # CPRO, CSEC
+            continue
+        target = o + 20 + ((((w >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000) * 4
+        bools.append((o + 20, target))
+    if len(bools) != 2:
+        raise SystemExit(f"security props: bool branches {[(hex(a), hex(b)) for a, b in bools]}")
+    for site, target in bools:
+        p32(d, site, 0x14000000 | (((target - site) >> 2) & 0x3FFFFFF))   # cbz w0,success -> b success
+    log.append("CPRO/CSEC     @%s: compare branches -> accepted (ticket bools win)" %
+               ','.join(f"0x{s:x}" for s, _ in bools))
 
 # ---------------------------------------------------------------- 1d. manifest property compare
 def patch_manifest_props(d, log):

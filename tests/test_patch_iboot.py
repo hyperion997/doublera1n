@@ -105,18 +105,29 @@ class BootArgsSlot(unittest.TestCase):
 
 
 class SecurityMode(unittest.TestCase):
-    """CPRO/CSEC expectations come from a getter pair stored back to back."""
+    """CPRO/CSEC: getter pair plus the two bool compares the walk decides on."""
 
     @staticmethod
-    def make(rn=0x17, rt=0):
-        d = bytearray(b'\0' * 0x100)
+    def bl(pc, target):
+        return 0x94000000 | (((target - pc) >> 2) & 0x3FFFFFF)
+
+    def make(self, rn=0x17, rt=0):
+        d = bytearray(b'\0' * 0x200)
         struct.pack_into('<I', d, 0x40, 0x94000000)                     # bl state_getter
         struct.pack_into('<I', d, 0x44, 0x79000000 | (0x34 << 10) | (rn << 5) | rt)   # strh wt,[xn,#0x68]
         struct.pack_into('<I', d, 0x48, 0x94000001)                     # bl sec_getter
         struct.pack_into('<I', d, 0x4C, 0x79000000 | (0x35 << 10) | (rn << 5) | rt)   # strh wt,[xn,#0x6a]
+        for at, lo, hi in ((0x80, 0x524F, 0x4350), (0xC0, 0x4543, 0x4353)):   # CPRO, CSEC
+            struct.pack_into('<I', d, at, 0x52800000 | (lo << 5))
+            struct.pack_into('<I', d, at + 4, 0x72800000 | (1 << 21) | (hi << 5))
+            struct.pack_into('<I', d, at + 8, 0xF94017E1)               # ldr x1,[sp,#0x28]
+            struct.pack_into('<I', d, at + 12, self.bl(at + 12, 0x180))
+            struct.pack_into('<I', d, at + 16, 0xAA0003F4)              # mov x20,x0
+            struct.pack_into('<I', d, at + 20, 0x34000000 | (((0x180 - at - 20) >> 2) << 5))
+        struct.pack_into('<I', d, 0x180, 0xD503201F)                    # success epilogue
         return d
 
-    def test_both_getters_become_a_production_expectation(self):
+    def test_getters_become_a_production_expectation(self):
         d = self.make()
         log = []
         patch_iboot.patch_security_props(d, log)
@@ -126,9 +137,23 @@ class SecurityMode(unittest.TestCase):
                          0x79000000 | (0x34 << 10) | (0x17 << 5))           # stores untouched
         self.assertIn('expect production', log[0])
 
+    def test_bool_compares_jump_to_success_unconditionally(self):
+        d = self.make()
+        patch_iboot.patch_security_props(d, [])
+        for site in (0x94, 0xD4):
+            self.assertEqual(struct.unpack_from('<I', d, site)[0],
+                             0x14000000 | (((0x180 - site) >> 2) & 0x3FFFFFF))
+            self.assertNotEqual(struct.unpack_from('<I', d, site)[0] >> 24, 0x34)   # not a cbz
+
     def test_missing_pair_fails_loudly(self):
         d = self.make()
         struct.pack_into('<I', d, 0x48, 0xD503201F)   # no BL before the second store
+        with self.assertRaises(SystemExit):
+            patch_iboot.patch_security_props(d, [])
+
+    def test_missing_bool_branch_fails_loudly(self):
+        d = self.make()
+        struct.pack_into('<I', d, 0xC0 + 20, 0xD503201F)   # CSEC compare no longer branches
         with self.assertRaises(SystemExit):
             patch_iboot.patch_security_props(d, [])
 
