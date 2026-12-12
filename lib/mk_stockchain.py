@@ -45,8 +45,9 @@ def main():
     for name in ('iBSS.raw', 'iBEC.img4', 'SEP.img4'):
         shutil.copy2(os.path.join(SRC, name), os.path.join(OUT, name))
         print(f"  {name:24s} copied")
-    # stock DeviceTree (Apple's own fourcc, dtre)
-    sign(IM4P(open(osbcfg.ipsw('DeviceTree'), 'rb').read()), 'DeviceTree.img4')
+    # stock DeviceTree content, restore fourcc (the `devicetree` upload uses rdtr, not Apple's file tag dtre)
+    dt = IM4P(open(osbcfg.ipsw('DeviceTree'), 'rb').read()); dt.fourcc = 'rdtr'
+    sign(dt, 'DeviceTree.img4')
     if ALL_STOCK:
         rd = IM4P(open(osbcfg.ipsw('RestoreRamDisk'), 'rb').read())
         sign(rd, 'RestoreRamdisk.img4')
