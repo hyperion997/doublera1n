@@ -67,6 +67,7 @@ def load_records(paths, exclude_prefixes=()):
 def records_to_words(image, recs):
     """Turn byte-granular records into aligned (off, orig, new) word triples."""
     words = {}
+    owner = {}
     for r in recs:
         off = r["offset"]; orig = bytes.fromhex(r["originalBytes"]); new = bytes.fromhex(r["replacementBytes"])
         if len(new) != len(orig):
@@ -74,6 +75,11 @@ def records_to_words(image, recs):
                              "(they must be the same length)")
         if image[off:off + len(orig)] != orig:
             raise SystemExit(f"{r['id']}: original bytes do not match image at 0x{off:x}")
+        for i in range(len(new)):
+            a = off + i
+            if a in owner:
+                raise SystemExit(f"{r['id']}: overlaps {owner[a]} at 0x{a:x} - refusing to apply both")
+            owner[a] = r['id']
         for i in range(len(new)):
             a = off + i
             w = a & ~3

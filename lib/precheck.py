@@ -8,7 +8,7 @@ DeviceTree of the board (~70 MB, `ipsw extract --remote`, no 11 GB download) - t
                unique and with its original bytes; an existing profile must match the fresh result exactly
   2. records   all record sets of both chains (setup: restore-nodebugger + vm-fault + TXM cs-only;
                2nd Data: boot-jit + ramdisk + osb + TXM boot-permissive) applied to the stock images: original
-               bytes verified, no overlapping words
+               bytes verified, overlapping records refused
   3. iBoot     patch_iboot.py (image4 validation, boot-args slot) on iBSS and iBEC
   4. DT        dt_patch.py with the setup and the 2nd Data edit lists
   5. TSS       an APTicket for the setup chain: this build's own if Apple still signs it, otherwise the newest
@@ -169,6 +169,8 @@ def raw_of(path):
 
 
 def record_keys(path):
+    if not os.path.exists(path):
+        return None
     txt = open(path).read().strip()
     return sorted((r['id'], r['offset'], r['originalBytes'], r['replacementBytes']) for r in (json.loads(txt) if txt else []))
 
@@ -222,9 +224,12 @@ def main():
         try:
             gen = mkprofile.generate(src, board, tmp if existed else PROFILES, rootfs=None, force=True)
             if existed:
-                diff = [f for f in KERNEL_TXM_FILES if record_keys(os.path.join(gen, f)) != record_keys(os.path.join(pdir, f))]
-                if diff: bad('profile', f"existing profile differs from a fresh resolve: {diff}")
-                else: ok('profile', f"{pdir.replace(ROOT + '/', '')}: matches a fresh resolve of every site")
+                diff = [f for f in KERNEL_TXM_FILES
+                        if record_keys(os.path.join(gen, f)) != record_keys(os.path.join(pdir, f))]
+                if diff: bad('profile', f"existing profile differs from a fresh resolve (or a record file is "
+                                        f"missing): {diff}")
+                else: ok('profile', f"{pdir.replace(ROOT + '/', '')}: matches a fresh resolve of every kernel/TXM "
+                                    "site (userland records are resolved from the rootfs at install)")
             else:
                 ok('profile', f"generated {pdir.replace(ROOT + '/', '')} (every site unique, original bytes recorded)")
         except SystemExit as e:
@@ -238,10 +243,8 @@ def main():
             try:
                 img = raw_of(comp[key])
                 recs = kpf.load_records([os.path.join(pdir, f) for f in files], exclude_prefixes=excl)
-                words = kpf.records_to_words(img, recs)
-                offs = [o for o, _, _ in words]
-                if len(offs) != len(set(offs)): bad('records', f"{name}: overlapping words")
-                else: ok('records', f"{name}: {len(recs)} records / {len(words)} words apply cleanly")
+                words = kpf.records_to_words(img, recs)     # refuses overlapping records itself
+                ok('records', f"{name}: {len(recs)} records / {len(words)} words apply cleanly")
             except SystemExit as e:
                 bad('records', f"{name}: {e}")
 
