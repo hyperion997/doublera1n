@@ -80,6 +80,31 @@ def ibec_up():
     """iBEC sets ramdisk-size; iBSS rejects the same getenv. Tells the two recovery stages apart."""
     return bool(getenv('ramdisk-size'))
 
+def fingerprint(path):
+    """sha256 prefix of the code inside an artifact. iBEC.img4 is re-signed with a fresh ticket each run, so
+    hashing the container would change while the payload stayed the same; hash the IM4P payload instead."""
+    data = open(path, 'rb').read()
+    if path.endswith('.img4'):
+        try:
+            from pyimg4 import IMG4
+            p = IMG4(data).im4p.payload
+            try:
+                p.decompress()
+            except Exception:
+                pass
+            data = p.output().data
+        except Exception:
+            pass
+    return hashlib.sha256(data).hexdigest()[:16]
+
+def report_ibec_state():
+    """Prove which payload answers and whether a crumb predates this run's firmware upload."""
+    ver = getenv('build-version')
+    print(f"   iBEC build-version: {ver.decode('latin1') if ver is not None else '<rejected>'}", flush=True)
+    crumbs = getenv('boot-breadcrumbs') or b''
+    print(f"   breadcrumbs before firmware: {len(crumbs)} bytes"
+          f"{' - 40040006 ALREADY PRESENT' if b'40040006' in crumbs else ''}", flush=True)
+
 def show_env(names):
     """print iBoot's own view of a failed bootx"""
     for name in names:
@@ -189,12 +214,7 @@ def send_ibec():
         sys.exit("!! iBEC did not answer getenv ramdisk-size - the go/firmware handoff failed\n"
                  "   put the phone back into pwned DFU and retry")
     print("   iBEC is up", flush=True)
-    # Prove which payload is answering: the patched iBoot carries a tagged build string, and any crumb
-    # already in the buffer before the first upload is stale (left by iBSS or an earlier iBEC attempt).
-    print(f"   iBEC build-version: {getenv('build-version')}", flush=True)
-    crumbs = getenv('boot-breadcrumbs') or ''
-    print(f"   breadcrumbs before firmware: {len(crumbs)} bytes"
-          f"{' - 40040006 ALREADY PRESENT' if '40040006' in crumbs else ''}", flush=True)
+    report_ibec_state()
     # bring the display up in iBEC so the kernel gets a framebuffer and -v is visible
     d = recovery()
     try:
@@ -219,6 +239,7 @@ def main():
                      "   Put the phone back into pwned DFU and run again.")
         if ibec_up():
             print("[resume] iBEC already up - skipping [1]/[2]", flush=True)
+            report_ibec_state()
         else:
             print("[resume] only iBSS is up - sending iBEC again", flush=True)
             send_ibec()
@@ -228,7 +249,7 @@ def main():
     for f in ('iBSS.raw', 'iBEC.img4'):
         p = os.path.join(C, f)
         try:
-            print(f"   {f:10s} {hashlib.sha256(open(p, 'rb').read()).hexdigest()[:16]}", flush=True)
+            print(f"   {f:10s} {fingerprint(p)}", flush=True)
         except FileNotFoundError:
             print(f"   {f:10s} missing", flush=True)
     try:
