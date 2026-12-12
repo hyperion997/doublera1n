@@ -93,6 +93,14 @@ def comp(key):
         raise SystemExit(f"!! BuildManifest identity for {BOARD} has no {key}")
     return p
 
+def has_comp(key):
+    """Whether this build's manifest carries `key` at all - e.g. some T8030/A13 builds ship no
+    'Ap,TrustedExecutionMonitor', unlike the 27.x builds this tool was first written against. Legacy
+    (hand-extracted, no BuildManifest.plist) trees are assumed to have every _LEGACY key."""
+    if _ID is None:
+        return key in _LEGACY
+    return bool(_ID['Manifest'].get(key, {}).get('Info', {}).get('Path'))
+
 def ipsw(key):
     return os.path.join(IPSW, comp(key))
 
@@ -113,8 +121,9 @@ FIRMWARE_KEYS = [
 ]
 
 def has(key):
-    """The board's BuildManifest identity lists this component (iPads have no WCHFirmwareUpdater)."""
-    return _ID is None or bool(_ID['Manifest'].get(key, {}).get('Info', {}).get('Path'))
+    """The board's BuildManifest identity lists this component (iPads have no WCHFirmwareUpdater; some
+    T8030/A13 builds have no Trusted Execution / Secure Page Table Monitor either)."""
+    return has_comp(key)
 
 def firmware():
     """[(ipsw-relative path, img4 name, fourcc)], the layout mk_chain.FIRMWARE uses (components the board lacks are

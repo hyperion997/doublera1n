@@ -82,7 +82,12 @@ def main():
     assert chk.payload.output().data == raw and chk.fourcc == 'ibec'
     print(f"  iBEC.img4          fourcc=ibec desc={chk.description} boot-args={raw[raw.find(b'-v serial'):].split(bytes(1))[0].decode()!r}")
     patched(osbcfg.comp('KernelCache'), [os.path.join(REC, 'kernel-boot-jit.json')], 'Kernelcache.img4', 'rkrn')
-    patched(osbcfg.comp('Ap,TrustedExecutionMonitor'), [os.path.join(REC, 'txm-boot-permissive.json')], 'TXM.img4')
+    # Some T8030/A13 builds (unlike the 27.x builds this tool was first written against) ship no
+    # 'Ap,TrustedExecutionMonitor' at all: nothing to patch or sign there, same as WCH above.
+    if osbcfg.has('Ap,TrustedExecutionMonitor'):
+        patched(osbcfg.comp('Ap,TrustedExecutionMonitor'), [os.path.join(REC, 'txm-boot-permissive.json')], 'TXM.img4')
+    else:
+        print("  TXM.img4           skipped, no Ap,TrustedExecutionMonitor component on this build")
     # DeviceTree
     p = IM4P(open(osbcfg.ipsw('DeviceTree'), 'rb').read())
     p.payload.decompress()

@@ -22,13 +22,17 @@ TEXT_END = 0x1EC000     # file offset of iBoot's data (end of code) - likewise
 
 def set_layout(d):
     """Take iBoot's load address and data start from its own header (T8030 mBoot, iOS 27.0-27.2:
-    0x380 = load address, 0x398 = first data address) instead of build-specific constants."""
+    0x380 = load address, 0x398 = first data address) instead of build-specific constants.
+    At least one T8030/A13 23F84 build has this whole header shifted 0x80 earlier (0x300/0x318,
+    alongside its banner string moving from 0x300 to 0x280) - try both rather than hardcode either."""
     global BASE, TEXT_END
-    base, data = struct.unpack_from('<Q', d, 0x380)[0], struct.unpack_from('<Q', d, 0x398)[0]
-    if base & 0xFFF or data & 0xFFF or not (base < data <= base + len(d)):
-        raise SystemExit(f"iBoot header: unexpected layout base=0x{base:x} data=0x{data:x} len=0x{len(d):x}")
-    BASE, TEXT_END = base, data - base
-    return BASE, TEXT_END
+    for base_off, data_off in ((0x380, 0x398), (0x300, 0x318)):
+        base, data = struct.unpack_from('<Q', d, base_off)[0], struct.unpack_from('<Q', d, data_off)[0]
+        if not (base & 0xFFF or data & 0xFFF) and base < data <= base + len(d):
+            BASE, TEXT_END = base, data - base
+            return BASE, TEXT_END
+    raise SystemExit(f"iBoot header: unexpected layout, no known header offset gave a valid base/data pair "
+                      f"(len=0x{len(d):x})")
 
 def handler_size(d, fn):
     """Bytes of the function at fn that can be reused once it is unreachable: up to the next PACIBSP, but never

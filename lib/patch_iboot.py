@@ -253,7 +253,9 @@ def main():
                     help="patch a Mach-O image in RAM before prepare_and_jump (repeatable)")
     a = ap.parse_args()
     d = bytearray(open(a.inp, "rb").read())
-    if b"mBoot-" not in d[0x300:0x320] and b"iBoot-" not in d[0x300:0x320]:
+    # The banner's offset has moved before (0x280 on at least one T8030/A13 23F84 build, vs the 0x300 every
+    # other build recorded here used): scan a wider window rather than hardcode either offset.
+    if b"mBoot-" not in d[0x200:0x380] and b"iBoot-" not in d[0x200:0x380]:
         raise SystemExit("not a raw iBoot")
     global BASE
     BASE, _ = _layout.set_layout(d)

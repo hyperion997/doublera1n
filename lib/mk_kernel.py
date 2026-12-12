@@ -21,8 +21,12 @@ P = osbcfg.patch
 IMAGES = [  # (ipsw im4p, output, fourcc or None, record files)
     (osbcfg.comp('KernelCache'), 'Kernelcache.img4', 'rkrn',
      [P('kernel-restore-nodebugger.json'), P('kernel-vm-fault-cs-bypass.json')]),
-    (osbcfg.comp('Ap,TrustedExecutionMonitor'), 'TXM.img4', None, [P('txm-cs-only.json')]),
 ]
+# Some T8030/A13 builds (unlike the 27.x builds this tool was first written against) ship no
+# 'Ap,TrustedExecutionMonitor' at all: there is then no TXM.img4 to build, same as boot_chain.py already
+# tolerates a missing WCH.img4 on iPads.
+if osbcfg.has('Ap,TrustedExecutionMonitor'):
+    IMAGES.append((osbcfg.comp('Ap,TrustedExecutionMonitor'), 'TXM.img4', None, [P('txm-cs-only.json')]))
 
 def main():
     os.makedirs(OUT, exist_ok=True)

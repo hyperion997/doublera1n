@@ -18,7 +18,9 @@ CTL = os.environ.get('USBLITER8CTL') or os.path.join(JB, 'tools/usbliter8ctl')
 FIRMWARE = [('ANE.img4', 0), ('WCH.img4', 0), ('PMP.img4', 0), ('AOP.img4', 0), ('AVE.img4', 1),
             ('GFX.img4', 0), ('ISP.img4', 1), ('SIO.img4', 0),
             ('RestoreTrustCache.img4', 0), ('TXM.img4', 0), ('SPTM.img4', 3)]
-OPTIONAL = {'WCH.img4'}             # wireless-charging firmware: iPads have none
+OPTIONAL = {'WCH.img4',              # wireless-charging firmware: iPads have none
+            'TXM.img4', 'SPTM.img4'} # Trusted Execution / Secure Page Table Monitor: some T8030/A13 builds
+                                     # ship neither (mk_kernel.py / mk_osb.py then never create the file)
 if OSB: FIRMWARE = [f for f in FIRMWARE if f[0] != 'StaticTrustCache.img4']   # System TC sent as rtsc (mk_osb.py)
 
 def recovery(timeout=40, hint=''):

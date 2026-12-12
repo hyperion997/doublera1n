@@ -74,6 +74,13 @@ class Firmware:
         return open(p, 'rb').read()
 
     def comp(self, key):
+        """The extracted component's local path, or None if this build's manifest has no such key (e.g. TXM on
+        a T8030/A13 build that ships no 'Ap,TrustedExecutionMonitor' - some iOS 26.x builds do not, unlike the
+        27.x builds this tool was first written against). A missing key is not an error here: callers that
+        need the component decide whether its absence means "nothing to patch" (skip that chain, same as
+        boot_chain.py's WCH.img4 handling) or a real problem."""
+        if key not in self.ident['Manifest']:
+            return None
         rel = self.ident['Manifest'][key]['Info']['Path']
         out = os.path.join(self.tmp, os.path.basename(rel))
         if not os.path.exists(out): open(out, 'wb').write(self.read(rel))
@@ -132,9 +139,16 @@ def generate(src, board, out_root, rootfs=None, force=False):
         put('kernel-boot-jit.json', resolve('kernel', 'boot-jit', K))
         put('kernel-restore-nodebugger.json', [r for r in resolve('kernel', 'restore', K) if not r['id'].startswith(RESTORE_DROP)])
         put('kernel-vm-fault-cs-bypass.json', resolve('kernel', 'vm-fault-cs-bypass', K))
-        bp = resolve('txm', 'boot-permissive', T)
-        put('txm-boot-permissive.json', bp)
-        put('txm-cs-only.json', [r for r in bp if not r['id'].startswith(CS_ONLY_DROP)])
+        # T is None when this build's manifest has no 'Ap,TrustedExecutionMonitor' (some T8030/A13 builds do
+        # not ship one, unlike the 27.x builds this tool was first written against): nothing to patch there,
+        # so both TXM record files are empty rather than a crash on a missing component.
+        if T is not None:
+            bp = resolve('txm', 'boot-permissive', T)
+            put('txm-boot-permissive.json', bp)
+            put('txm-cs-only.json', [r for r in bp if not r['id'].startswith(CS_ONLY_DROP)])
+        else:
+            put('txm-boot-permissive.json', [])
+            put('txm-cs-only.json', [])
         kc = kpatchfind.load_kernel(K)
         put('kernel-ramdisk.json', kpatchfind.ramdisk_set(kc))
         put('kernel-osb.json', kpatchfind.osb_set(kc))

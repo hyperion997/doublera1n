@@ -914,3 +914,137 @@ VARIANTS['ios272-24B119-acm-v1'] = (
               'f9400208 aa1303e0 d2800001 f2e19390 d73f0910 14000002 97ffd047 a9005be0 f0ff2ce0 910dd400'),
 )
 
+# ------------------------------------------------------------------------------------------------------------------
+# iOS 26.5.2 (23F84), j181ap/j182ap (iPad 9th gen, T8030/ipad12p kernelcache component). Recorded against the
+# real on-device kernelcache (xnu-12377.122.8~1/RELEASE_ARM64_T8030, Darwin 25.5.0) via anchor-string triangulation
+# (each method's own __FUNCTION__-style debug-log string, or for a few entries a unique nearby log-format
+# string) rather than a relinked copy of an existing family: this kernel is a different XNU line from every
+# other recorded family here (xnu-13432.*), so no existing family's bytes were close enough to relink from.
+# Every entry below was independently re-verified by MaskedInstructionPattern.unique_match (or, for
+# setPowerStateGated, by _scored_function_entry bounded after sepManagerMatchedGated) against the real
+# kernelcache, and all 25 resolve in strictly increasing class order as kernel_cm._resolve_with requires.
+#
+# updateAnalytics (telemetry reporting, not a credential/auth check) is intentionally NOT in this family: its
+# code did not resolve by anchor string or by scoring against any recorded family's reference words in the gap
+# where class order requires it, and scored matches elsewhere were spurious (collided with an already-confirmed
+# neighbour). Leaving it out means this variant does not patch it, rather than guessing a patch site for a
+# telemetry-only method with no verification. If it is ever needed, it must be re-derived against this exact
+# kernelcache, not assumed from another build.
+VARIANTS['ios2652-23F84-j181ap-acm-v1'] = (
+    # recorded at file offset 0x1c081c8 (anchor: own debug-log string, byte-identical to ios272-24B119's entry)
+    Signature('sepManagerMatchedThreadCallHandler',
+              'd503237f d10103ff a9037bfd 9100c3fd f9404c00 f9400010 aa0003f1 f2f9b431 dac11a30 f84e8e09 aa1003e8 '
+              'b0000030'),
+    # recorded at file offset 0x1c08650 (anchor: "callPlatformFunction" debug-log string, unique to this cluster)
+    Signature('callPlatformFunction',
+              'd503237f d10183ff a90167fa a9025ff8 a90357f6 a9044ff4 a9057bfd 910143fd aa0603f3 aa0503f4 aa0403f5 '
+              'aa0303f6 aa0203f7 aa0103f9 aa0003f8'),
+    # recorded at file offset 0x1c0882c (anchor: ldr w8,[x4] struct-copy shape, same semantics as the recorded
+    # ios27-early-beta-acm-v1 cmdContextV2: copies a 4-byte opcode and an 8-byte field into a local buffer)
+    Signature('cmdContextV2',
+              'd503237f d101c3ff a90457f6 a9054ff4 a9067bfd 910183fd b4000484 aa0303f3 aa0203f4 aa0103f5 aa0003f6 '
+              'b9400088 b90033e8 f9400488 f80343e8'),
+    # recorded at file offset 0x1c08914 (anchor: same struct-copy callee as cmdContextV2, ldrb w1,[x4,#0xc] field)
+    Signature('cmdContextV3',
+              'd503237f d101c3ff a9035ff8 a90457f6 a9054ff4 a9067bfd 910183fd b40004a4 aa0403f3 aa0303f4 aa0203f5 '
+              'aa0103f6 aa0003f7 39403081'),
+    # recorded at file offset 0x1c08b28 (anchor: "performCommandGated" debug-log string)
+    Signature('performCommandGated',
+              'd503237f d10383ff a9086ffc a90967fa a90a5ff8 a90b57f6 a90c4ff4 a90d7bfd 910343fd aa0403fb aa0303f5 '
+              'aa0203f6 aa0103fc aa0003f3 b81a83bf f81a03bf'),
+    # recorded at file offset 0x1c0955c (anchor: "cmd->opcode == kCmdKernelControl" assert string)
+    Signature('_performKernelControl',
+              'd503237f d10243ff a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 a9087bfd 910203fd aa0503f5 aa0403f6 '
+              'aa0303f7 aa0203f8 aa0103f4 aa0003f3 d000f2da'),
+    # recorded at file offset 0x1c09910 (anchor: "_performCommand" debug-log string)
+    Signature('_performCommand',
+              'd503237f d102c3ff a9056ffc a90667fa a9075ff8 a90857f6 a9094ff4 a90a7bfd 910283fd aa0603f8 aa0503f9 '
+              'aa0403f4 aa0303f7 aa0203f3 aa0103f5 aa0003f6'),
+    # recorded at file offset 0x1c09b38 (anchor: "processSCRDResponsePayload" debug-log string)
+    Signature('processSCRDResponsePayload',
+              'd503237f d10183ff a90357f6 a9044ff4 a9057bfd 910143fd aa0103f4 aa0003f3 9000e9d5 395862a8 7100291f '
+              '540002e8 39423268 360001a8 f9400270 aa1303f1'),
+    # recorded at file offset 0x1c09da4 (anchor: "scheduleDblClickDeferredAck" debug-log string, unique)
+    Signature('scheduleDblClickDeferredAck',
+              'd503237f d10143ff a9034ff4 a9047bfd 910103fd aa0003f3 52800001 94000e1d f9408a60 f9400010 aa0003f1 '
+              'f2f9b431 dac11a30 f84b0e08 f2f362d0 d73f0910'),
+    # recorded at file offset 0x1c09ec4 (anchor: "performSCRDInitialization" debug-log string, unique)
+    Signature('performSCRDInitialization',
+              'd503237f d10183ff a90357f6 a9044ff4 a9057bfd 910143fd aa0003f3 9000e9d5 395862a8 b0ff4b94 91293a94 '
+              '7100291f 540002a8 39423268 360001a8 f9400270'),
+    # recorded at file offset 0x1c0a0c8 (anchor: "sendSEPCommand" debug-log string)
+    Signature('sendSEPCommand',
+              'd503237f d10443ff 6d0a23e9 a90b6ffc a90c67fa a90d5ff8 a90e57f6 a90f4ff4 a9107bfd 910403fd aa0703fc '
+              'aa0603f9 aa0503f6 aa0403f5 aa0303f8 f90043e2'),
+    # recorded at file offset 0x1c0aa00. No unique anchor string in this build; placed by elimination in the
+    # gap between sendSEPCommand and lockItem (class order requires exactly 3 real methods here, and this is
+    # the first of the three candidate functions found there).
+    Signature('_setPropertiesGated',
+              'd503237f d10203ff a90367fa a9045ff8 a90557f6 a9064ff4 a9077bfd 9101c3fd aa0103f3 aa0003f4 d0ff8a48 '
+              'f9441508 f9400101 aa1303e0 945a61c7 b4001640'),
+    # recorded at file offset 0x1c0ae88. Same gap as _setPropertiesGated above: this one's body builds a
+    # command (opcode 2, flag 1) and calls the same shared dispatcher cmdContextV2/V3 use, matching
+    # "double-click query" semantics by shape, not by a found name string.
+    Signature('performDoubleClickQueryGated',
+              'd503237f d10143ff a9034ff4 a9047bfd 910103fd b4000261 aa0103f3 a9007fff 52800041 52800002 d2800003 '
+              'd2800004 d2800005 d2800006 52800027 97fffc81'),
+    # recorded at file offset 0x1c0afec. Last of the three in this gap; a compiler-outlined cold/error stub
+    # (file offset 0x1c0af94, "mov w0,#-3; ret" after an IOLog call) sits between this and the previous entry
+    # and was excluded as not a named top-level method.
+    Signature('performLoggingLevelQueryGated',
+              'd503237f d10103ff a9024ff4 a9037bfd 9100c3fd aa0003f3 f9000fe1 d000e9a8 39586108 eb00005f 54000220 '
+              '7101191f 54000508 39423268 360003c8 f9400270'),
+    # recorded at file offset 0x1c0b144 (anchor: "lockItem" debug-log string, unique)
+    Signature('lockItem',
+              'd503237f d101c3ff a9035ff8 a90457f6 a9054ff4 a9067bfd 910183fd aa0203f3 aa0103f5 aa0003f4 d000e9b7 '
+              '395862e8 f0ff4b76 9132bed6 7100291f 540002a8'),
+    # recorded at file offset 0x1c0b370 (anchor: "unlockItem" debug-log string, unique to this cluster)
+    Signature('unlockItem',
+              'd503237f d10183ff a90357f6 a9044ff4 a9057bfd 910143fd aa0103f4 aa0003f3 d000e9b6 395862c8 f0ff4b75 '
+              '9133a2b5 7100291f 540002a8 39423268 360001a8'),
+    # recorded at file offset 0x1c0b824 (anchor: "handleSEPMessage" debug-log string, the hit nearest this cluster)
+    Signature('handleSEPMessage',
+              'd503237f d10203ff a90367fa a9045ff8 a90557f6 a9064ff4 a9077bfd 9101c3fd aa0103f4 aa0003f3 f9400058 '
+              'd360ff19 d000e9b7 395862e8 53107f15 f0ff4b76'),
+    # recorded at file offset 0x1c0bb0c. No unique anchor string; the sole candidate function in the gap between
+    # handleSEPMessage and writeToSEPBuffer, matching class order with no other candidate present.
+    Signature('readFromSEPBuffer',
+              'd503237f d10183ff a90357f6 a9044ff4 a9057bfd 910143fd aa0203f4 aa0103f3 aa0003f5 f940a000 b50000a0 '
+              'aa1503e0 9400022b f940a2a0 b4000760 f9400010'),
+    # recorded at file offset 0x1c0bc6c (anchor: "writeToSEPBuffer" debug-log string, unique to this cluster)
+    Signature('writeToSEPBuffer',
+              'd503237f d10243ff a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 a9087bfd 910203fd aa0503f4 aa0403f5 '
+              'aa0303f6 aa0203f7 aa0103f8 aa0003f3 d000e9bc'),
+    # recorded at file offset 0x1c0c014 (anchor: "sendSEPMessage" debug-log string, the hit nearest this cluster)
+    Signature('sendSEPMessage',
+              'd503237f d10203ff a90367fa a9045ff8 a90557f6 a9064ff4 a9077bfd 9101c3fd aa0403f7 aa0303f5 aa0203f6 '
+              'aa0103f4 aa0003f3 f90017ff b000e9b9 39586328'),
+    # recorded at file offset 0x1c0c24c. No unique anchor string; the sole candidate function in the gap between
+    # sendSEPMessage and getSEPEndpoint, matching class order with no other candidate present.
+    Signature('clearSEPBuffer',
+              'd503237f d10183ff a90357f6 a9044ff4 a9057bfd 910143fd b40008c1 aa0203f3 aa0103f4 f9400030 aa0103f1 '
+              'f2f9b431 dac11a30 f8478e08 aa0103e0 f2e27af0'),
+    # recorded at file offset 0x1c0c3e8 (anchor: "getSEPEndpoint" debug-log string, the hit nearest this cluster)
+    Signature('getSEPEndpoint',
+              'd503237f d10243ff a9036ffc a90467fa a9055ff8 a90657f6 a9074ff4 a9087bfd 910203fd aa0003f3 b000e9bb '
+              '39586368 7100291f 540002e8 39423268 360001a8'),
+    # recorded at file offset 0x1c0d028 (anchor: "powerOffActionGated" debug-log string, the hit nearest this
+    # cluster)
+    Signature('powerOffActionGated',
+              'd503237f d10203ff a90367fa a9045ff8 a90557f6 a9064ff4 a9077bfd 9101c3fd aa0003f3 9000e9b9 39586328 '
+              '7100a11f 540002e8 39423268 360001a8 f9400270'),
+    # recorded at file offset 0x1c0d2dc (anchor: "sepManagerMatchedGated" / "AppleSEPManager matched." debug-log
+    # strings; this exact function is also the callback pointer passed by sepManagerMatchedThreadCallHandler)
+    Signature('sepManagerMatchedGated',
+              'd503237f d10203ff a90367fa a9045ff8 a90557f6 a9064ff4 a9077bfd 9101c3fd aa0003f3 9000e9a8 39586108 '
+              '7100a11f 540002e8 39423268 360001a8 f9400270'),
+    # recorded at file offset 0x1c1950c. No anchor string resolved to this cluster; located by
+    # _scored_function_entry, bounded to start strictly after sepManagerMatchedGated, scoring the ios27-24A435
+    # family's recorded setPowerStateGated words (32/32 words matched, well above the resolver's margin) and
+    # independently cross-checked by a direct "setPowerStateGated" debug-log string hit at the same address.
+    Signature('setPowerStateGated',
+              'd503237f d101c3ff a9035ff8 a90457f6 a9054ff4 a9067bfd 910183fd aa0103f4 aa0003f3 d000f217 3964e2e8 '
+              '90ff2f16 911aded6 7100291f 54000268 39423268 36000188 97ffd058 f2f9b431 dac11a30 d2803d11 8b110210 '
+              'f9400208 aa1303e0 d2800001 f2e19390 d73f0910 14000002 97ffd047 a9005be0 f0ff2e60 91325400', True),
+)
+

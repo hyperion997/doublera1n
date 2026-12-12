@@ -1248,6 +1248,18 @@ KERNEL_RESOLVER_PROFILES: Tuple[KernelResolverProfile, ...] = (
         embedded_fingerprint='xnu-13432.42.3~28/RELEASE_ARM64_T8030',
         resolver_variants={'kernel-credential-manager': _cm('ios272-24B119-acm-v1'),
                            TFP0_VARIANT_KEY: _TFP0_VARIANT}),
+    KernelResolverProfile(
+        # Valeria (kernel-valeria) is omitted: it is a universal, non-per-build masked pattern in kernel_cm.py
+        # (IOUSBDeviceInterface class-command registration repair for a USB-reenumeration race), derived against
+        # the xnu-13432.* line, and it does not match this kernel (xnu-12377.*) at all - not even its locator
+        # VALERIA_CAVE_PREDECESSOR resolves. It is a stability fix for a specific race, not a boot or credential
+        # requirement, so omitting it here is a documented gap, not a silent one. Re-deriving it for this exact
+        # kernel (same anchor-string method used for kernel-credential-manager above) is the way to add it back.
+        id='ios2652-23F84-j181ap', product_version='26.5.2', builds=('23F84',),
+        boards=('j181ap', 'j182ap'), component='kernelcache.release.ipad12p',
+        embedded_fingerprint='xnu-12377.122.8~1/RELEASE_ARM64_T8030',
+        resolver_variants={'kernel-credential-manager': _cm('ios2652-23F84-j181ap-acm-v1')},
+        omitted_resolvers=frozenset({'kernel-valeria'})),
 )
 
 

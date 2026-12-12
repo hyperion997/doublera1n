@@ -205,6 +205,9 @@ def main():
         fw = mkprofile.Firmware(src, board)
         if fw.build != a.build: sys.exit(f"{R}firmware is {fw.build}, expected {a.build}{N}")
         comp = {k: fw.comp(k) for k in COMPONENTS}
+        if comp['Ap,TrustedExecutionMonitor'] is None:
+            info('TXM', "this build's manifest has no 'Ap,TrustedExecutionMonitor' - no TXM component to check "
+                        "(real for some T8030/A13 builds; both TXM record files are generated empty)")
 
         # ---------------------------------------------------------------- 1. profile
         pdir = os.path.join(PROFILES, f'{board}-{a.build}')
@@ -223,6 +226,8 @@ def main():
 
         # ---------------------------------------------------------------- 2. records on the stock images
         for name, key, files, excl in CHAINS:
+            if comp[key] is None:
+                ok('records', f"{name}: skipped, no {key} component on this build"); continue
             try:
                 img = raw_of(comp[key])
                 recs = kpf.load_records([os.path.join(pdir, f) for f in files], exclude_prefixes=excl)

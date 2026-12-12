@@ -211,11 +211,30 @@ def w(v): return struct.pack('<I', v)
 
 
 # ------------------------------------------------------------------------------------------------ ramdisk set
+def prefer_mount_union(hits, words):
+    """Choose between equally-shaped mount-union candidates (see find_mount_union). Returns `hits`
+    unchanged unless exactly one candidate is immediately preceded by a TBNZ/TBZ on its own flags
+    register; that candidate is then the real mount-flags test and the others are coincidental."""
+    if len(hits) <= 1:
+        return hits
+    narrowed = []
+    for a, r, c in hits:
+        prev = words.get(a - 4)
+        if prev is not None and is_tb(prev) and (prev & 0x1F) == (words[a] & 0x1F):
+            narrowed.append((a, r, c))
+    return narrowed if len(narrowed) == 1 else hits
+
+
 def find_mount_union(kc):
     """__mac_mount: the only place in XNU with
          A: TBNZ Wf,#5,X              (flags & MNT_UNION)
             ... LDRB Wt,[Xm,#imm] ; TBNZ Wt,#6,Y   (covered vnode's mount has MNT_ROOTFS) within 0x60 of A
-         C: TBZ  Wf,#5,A+4            (second path jumping back right behind A)"""
+         C: TBZ  Wf,#5,A+4            (second path jumping back right behind A)
+    A second candidate can share that narrow shape by coincidence (seen once, outside XNU's own mount-flag
+    chain, in a T8030/A13 23F84 kernelcache). When there is more than one match, prefer the one immediately
+    preceded by another TBNZ/TBZ on the same flags register: real mount-flags validators test several MNT_*
+    bits back to back. This is only a tie-breaker - some kernels (e.g. 24B119) compile the real site as the
+    first test after a branch, with no adjacent predecessor, and it is then the only match."""
     im = kc.img('com.apple.kernel')
     va0, arr = words_of(kc, im)
     words = text_words(kc, im)
@@ -230,6 +249,7 @@ def find_mount_union(kc):
               and is_tb(words[r + 4]) and tb_nz(words[r + 4]) and tb_bit(words[r + 4]) == 6
               and (words[r + 4] & 0x1F) == (words[r] & 0x1F)]
         if len(cs) == 1 and len(rs) == 1: hits.append((a, rs[0], cs[0]))
+    hits = prefer_mount_union(hits, words)
     if len(hits) != 1: raise SystemExit(f"mount union/rootfs: expected 1 site, found {[tuple(map(hex, h)) for h in hits]}")
     a, r, c = hits[0]
     rt = words[r] & 0x1F
