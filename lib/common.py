@@ -206,6 +206,24 @@ def irec_query():
         return d or None
     return _pymd3_irec_query() or _usb_serial_query()
 
+def irec_getenv(name):
+    """One iBoot environment variable, or None outside Recovery/Restore or when iBoot refuses it.
+
+    Stock Recovery answers too: that is how the panic a failed jump left in NVRAM is read without a pwn."""
+    if IS_MACOS and shutil.which('irecovery'):
+        r = subprocess.run(['irecovery', '-c', f'getenv {name}'], capture_output=True, text=True)
+        return r.stdout.strip().encode() if r.returncode == 0 and r.stdout.strip() else None
+    try:
+        from pymobiledevice3.irecv import IRecv
+    except Exception:
+        return None
+    try:
+        with IRecv(timeout=0) as d:
+            v = d.getenv(name)
+            return bytes(v).split(b'\0')[0] if v is not None else None
+    except Exception:
+        return None
+
 def irec_upload(path, desc=None):
     try:
         from pymobiledevice3.irecv import IRecv

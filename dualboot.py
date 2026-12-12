@@ -255,6 +255,112 @@ def cmd_boot(a):
         else:
             warn("no SSH after 5 minutes - check the screen (verbose boot) or connect the UART")
 
+# ------------------------------------------------------------------------------------------- retry (no re-pwn loop)
+def retry_workspace(q):
+    """Newest workspace for this phone that has the chain retry() sends. `installed` is False until the setup
+    ramdisk has created DataB, so it must not be required here - this is the diagnose-the-setup-chain path."""
+    chain = setup_chain_dir()
+    for d, s in reversed(workspaces_for(q['ECID'])):
+        if os.path.isdir(os.path.join(d, 'build', chain)):
+            return Workspace(q['ECID'], profile_or_die(s.get('board') or board_of(q), s.get('build')))
+    return None
+
+def retry_probe(ws):
+    """What the device says about itself, before anything is sent: the panic from the last jump, the args the
+    running iBEC would use, and whether the chain on disk can pass bootx at all."""
+    for k in ('build-version', 'boot-args', 'ramdisk-size'):
+        v = common.irec_getenv(k)
+        if v:
+            say(f"  {k}: {v.decode('ascii', 'replace')}")
+    panic = common.irec_getenv('panic')
+    if panic:
+        say(f"  NVRAM panic from the last run: {panic.decode('ascii', 'replace')[:600]}")
+    import chaincheck
+    rows, problems = chaincheck.analyse(ws.p('build', setup_chain_dir()), ticket=ws.p('out/apticket.im4m'))
+    for name, fourcc, state, detail in rows:
+        if state != 'ok':
+            say(f"  {state:8s} {name:22s} {fourcc or '-':5s} {detail}")
+    if problems:
+        for p in problems:
+            warn(f"chain: {p}")
+    else:
+        say("chain on disk is sendable (every tag is in the ticket, stock digests match)")
+    return problems
+
+def retry_jump(ws):
+    """bootx again with the payloads the running iBEC already holds: no upload, no pwn, no DFU."""
+    ser, _ = open_uart(ws, 'retry')
+    r, chainlog = run_boot_chain(ws, ('--jump',), ser, chain_dir=setup_chain_dir())
+    if r:
+        die(f"the jump retry failed\n    boot chain output: {chainlog}")
+    say(f"boot chain output: {chainlog}")
+
+def retry_full(ws, a):
+    """The normal path: pwned DFU, every stage, then follow rdsetup."""
+    buf = setup_boot(ws, getattr(a, 'mode', 'install'))
+    return buf
+
+def cmd_retry(a):
+    """Re-run the setup chain from whatever state the phone is in, sending only what that state needs.
+
+    pwned DFU       -> full chain [1]-[6]
+    our iBEC up     -> firmware stage only (no pwn), or bootx only once firmware is already loaded
+    stock Recovery  -> read the last panic/breadcrumbs from NVRAM, print the DFU steps (no pwn needed to read)
+    Restore mode    -> the ramdisk is already running; watch its output instead of rebooting it
+    """
+    end = time.time() + 4
+    q = None
+    while time.time() < end:
+        q = irec_query()
+        if q:
+            break
+        time.sleep(0.5)
+    if not q:
+        die("no device on USB - plug the iPad in. Recovery, Restore and pwned DFU all answer; DFU alone does not.")
+    ws = retry_workspace(q) or die(
+        f"no workspace with build/{setup_chain_dir()} for ECID {q['ECID']} - build the chain first "
+        "(dualboot.cmd -> Install, once).")
+    mode = (q.get('MODE') or '').upper()
+    say(f"ECID {q['ECID']}  MODE {mode}  PWND {(q.get('PWND') or '-')}  chain {setup_chain_dir()}")
+    problems = retry_probe(ws)
+    if problems and not getattr(a, 'force', False):
+        die("nothing was sent: the chain on disk would be rejected at bootx (--force to send anyway)")
+    if mode == 'DFU':
+        if 'usbliter8' not in (q.get('PWND') or ''):
+            die("DFU but not pwned - the usbliter8 board pwns it on entry; replug and let it run")
+        say("pwned DFU - full chain, [1]-[6]")
+        retry_full(ws, a)
+        say("chain sent; rdsetup output follows over the relay")
+        return
+    if mode == 'RECOVERY':
+        ours = (common.irec_getenv('build-version') or b'').upper().endswith(b'.X')
+        if not ours:
+            say("stock Recovery - this iBoot cannot boot the patched chain, so there is nothing to send")
+            steps = [
+                "1. hold Power + Home until the screen goes black, then ~2 s more",
+                "2. black screen: Home + Power for 10 s, release Power, keep Home ~5 s (DFU)",
+                "3. the usbliter8 board pwns it on entry; the chain starts as soon as PWND shows",
+            ]
+            for s in steps:
+                say("   " + s)
+            if getattr(a, 'wait', False):
+                say("waiting for pwned DFU ...")
+                wait_dfu(pwned=True)
+                retry_full(ws, a)
+            return
+        if chain_needs_pwn(ws, setup_chain_dir()) or getattr(a, 'jump', False):
+            say("our iBEC is up and the firmware is already loaded - bootx only, no upload, no pwn")
+            retry_jump(ws)
+            return
+        say("our iBEC is up - continuing at the firmware stage (no pwn)")
+        retry_full(ws, a)
+        return
+    if mode == 'RESTORE':
+        say("the restore ramdisk is already up (MODE Restore) - nothing to send; rdsetup is writing to the relay")
+        say(f"  relay/pair logs: {ws.p('logs')}")
+        return
+    die(f"MODE {mode!r} is not a bootable state - put the phone into Recovery, Restore or pwned DFU")
+
 # ------------------------------------------------------------------------------------------- status / doctor
 def cmd_status(a):
     say(f"workspace root: {WORKROOT}")
@@ -1710,6 +1816,13 @@ def main():
     sub.add_parser('status'); sub.add_parser('doctor')
     s = sub.add_parser('ssh', help='ssh into 2nd Data'); s.add_argument('--ecid'); s.add_argument('remote', nargs='*')
     sub.add_parser('rebuild', help='rebuild the 2nd Data boot artifacts').add_argument('--ecid')
+    s = sub.add_parser('retry', aliases=['again'],
+                       help='re-run the setup chain from wherever the phone is (no re-pwn unless needed)')
+    s.add_argument('--mode', choices=('install', 'remove'), default='install')
+    s.add_argument('--jump', action='store_true',
+                   help='bootx only, reusing the kernel/ramdisk the running iBEC already holds')
+    s.add_argument('--wait', action='store_true', help='from stock Recovery: wait for pwned DFU, then run')
+    s.add_argument('--force', action='store_true', help='send even when the chain audit says bootx would reject it')
     s = sub.add_parser('versions', help='iOS versions: local profiles + Apple builds'); s.add_argument('--board')
     s.add_argument('--plain', action='store_true', help=argparse.SUPPRESS)
     s = sub.add_parser('select', help='choose the iOS version installed on the phone')
@@ -1738,6 +1851,7 @@ def main():
     {'boot': cmd_boot, 'install': cmd_install, 'remove': cmd_remove, 'provision': cmd_provision,
      'status': cmd_status, 'doctor': cmd_doctor, 'ssh': cmd_ssh, 'rebuild': cmd_rebuild,
      'versions': cmd_versions, 'select': cmd_select, 'profile': cmd_profile, 'precheck': cmd_precheck,
+     'retry': cmd_retry, 'again': cmd_retry,
      'os2': cmd_os2,
      None: cmd_auto}[a.cmd](a)
 

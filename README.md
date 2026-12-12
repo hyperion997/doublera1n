@@ -152,6 +152,46 @@ the USB relay for the setup transcript (the device must still be in pwned DFU fo
 
 If `ssh` refuses the workspace key as "too open" (Windows ACLs from copying the folder), restrict it to your account: `icacls <workspace>\out\osb_ssh\id_ed25519 /inheritance:r /grant:r "%USERNAME%:R"`.
 
+### Retrying a chain without a re-pwn
+
+Every attempt used to cost a power cycle, a trip to DFU and a fresh usbliter8 pwn. It doesn't have to. `retry`
+reads the phone's state first and sends only what that state is missing:
+
+```
+dualboot.py retry                  # probe, then run whatever the current state needs
+dualboot.py retry --wait           # from stock Recovery: wait for pwned DFU, then run the chain
+dualboot.py retry --jump           # bootx only, with the kernel/ramdisk the running iBEC already holds
+dualboot.py retry --mode remove    # same, for the remove-mode setup ramdisk
+```
+
+| device state | what `retry` does | needs a pwn |
+|---|---|---|
+| pwned DFU | full chain, `[1]`-`[6]` | already pwned |
+| our iBEC up, firmware already sent | `bootx` only - no upload | no |
+| our iBEC up, firmware not sent | firmware stage `[3]`-`[6]` | no |
+| stock Recovery | reads NVRAM `panic`/breadcrumbs, prints the DFU steps | no (to read) |
+| Restore mode | the ramdisk is already running; points at the relay log | no |
+
+`retry` always starts with that inspection; to audit the chain without a phone attached run it directly:
+
+```
+lib\chaincheck.py                  # or: python lib\chaincheck.py build\chain-stock
+set DUALBOOT_STOCK_CHAIN=1         # retry against build/chain-stock
+```
+
+A refused `bootx` leaves iBEC running, so it can be sent again immediately. Set
+`DUALBOOT_RETRY_JUMPS=3` to re-send it automatically instead of stopping at the first refusal.
+
+`lib/chaincheck.py` audits the chain on disk **before** anything is sent: every IM4P tag must exist in the boot
+manifest, every stock payload's SHA-384 must equal the ticket's DGST, no payload may carry a foreign APNonce, and
+`iBSS.raw` must be present. The fourccs we rebuild on purpose (`ibec`, `ibss`, `rdsk`, `rtsc`, `rkrn`, `rdtr`) are
+reported as `patched` rather than as mismatches. `retry` refuses to send a chain that would fail at `bootx` unless
+you pass `--force`.
+
+After a failed jump, the kernel's last panic is still in NVRAM and `retry` prints it as `NVRAM panic from the last
+run:` - it survives a power cycle and is readable in stock Recovery, so a panic does not need a second pwn to
+diagnose.
+
 ### Still untested on Windows
 
 There is no macOS-only step left, but the native path has not booted a real iPhone yet. On Windows the rebuilt setup

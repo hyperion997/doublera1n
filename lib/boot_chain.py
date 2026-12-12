@@ -317,6 +317,10 @@ def send_ibec():
 
 def main():
     global TARGET_ECID
+    if '--probe' in sys.argv:
+        return probe()
+    if '--jump' in sys.argv:
+        return jump_only()
     q = common.irec_query() or {}
     try:
         ecid = str(q.get('ECID', '')).strip().lower().replace('0x', '')
@@ -359,6 +363,95 @@ def main():
     send_ibec()
     stages_from_firmware()
 
+def bootx_and_watch(boot_args, tries=1):
+    """Send bootx, then classify what USB did. A refused bootx leaves iBEC running, so it costs nothing to
+    send it again with different args - that is the retry that never needs a pwn."""
+    left = back = None
+    for attempt in range(1, tries + 1):
+        usb.util.dispose_resources(recovery(10))
+        ok, err = common.irec_command('bootx', may_disconnect=True, boot_args=boot_args)
+        if not ok:
+            print(f"   bootx: {err}", flush=True)
+            if err.startswith('boot-args'):
+                sys.exit("!! not jumping - iBoot would boot the kernel without rd=md0/-v "
+                         "(fix the setenv, then retry from the iBEC that is still up)")
+        left, back = watch_usb()
+        if left is None:
+            print("   verdict: USB never dropped - iBoot refused bootx before the jump", flush=True)
+            if attempt < tries:
+                print(f"   refused (attempt {attempt}/{tries}) - resending, no re-pwn needed", flush=True)
+                time.sleep(2)
+                continue
+        elif back is None:
+            print("   verdict: USB stayed down - iBoot jumped (read [rdsetup]/panic text on the screen)", flush=True)
+        else:
+            print(f"   verdict: jumped at +{left:.2f}s, USB back at +{back:.2f}s", flush=True)
+        break
+    return left, back
+
+def finish_bootx(left, back, pre_crumbs):
+    """Shared tail: a real refusal dumps iBoot's environment; a jump clears the resume marker."""
+    # A return means either iBoot refused (Recovery) or the kernel reached the restore ramdisk (Restore).
+    q = (common.irec_query() or {}) if (left is None or back is not None) else {}
+    if not q and back is not None:         # Restore mode needs a moment before it answers
+        time.sleep(3)
+        q = common.irec_query() or {}
+    if left is None or (back is not None and q.get('MODE') != 'Restore'):
+        print("   iBoot is at the Recovery prompt - environment after bootx:", flush=True)
+        show_crumbs(pre_crumbs)
+        show_env(('boot-args', 'tc-path', 'loadaddr', 'filesize', 'ramdisk-size',
+                  'build-version', 'panic'))
+        sys.exit("!! bootx did not start the kernel "
+                 f"(NONC {str(q.get('NONC', '?'))[:16]}...) - iBoot rejected the boot")
+    if back is not None:
+        print("   the kernel took over - the device is in Restore mode", flush=True)
+    try:
+        os.remove(NEEDS_PWN)             # the kernel took over: the next chain starts from a fresh pwn
+    except FileNotFoundError:
+        pass
+    print("[+] chain sent - " + ("2nd Data booting, watch UART" if OSB else "watch [rdsetup] lines on screen / UART"), flush=True)
+
+def probe():
+    """Nothing is uploaded: read what the device will tell us, and audit the chain on disk.
+    This is the loop that never touches the device - no pwn, no reboot, works in Recovery too."""
+    q = common.irec_query() or {}
+    if not q:
+        sys.exit("probe: no device on USB (Recovery, Restore and pwned DFU all answer; DFU does not)")
+    print(f"   MODE {q.get('MODE')}  ECID {q.get('ECID')}  PWND {q.get('PWND', '-')}  "
+          f"NONC {str(q.get('NONC', '?'))[:16]}...", flush=True)
+    show_env(('build-version', 'boot-args', 'ramdisk-size'))
+    show_prev_panic()
+    print(f"   chain {C}", flush=True)
+    try:
+        import chaincheck
+        rows, problems = chaincheck.analyse(C)
+    except Exception as e:
+        print(f"   chain audit unavailable ({type(e).__name__}: {e})", flush=True)
+        return
+    for name, fourcc, state, detail in rows:
+        print(f"     {state:8s} {name:22s} {fourcc or '-':5s} {detail}", flush=True)
+    print(f"   {'chain is sendable' if not problems else 'CHAIN WOULD BE REJECTED'}: "
+          f"{len(problems)} problem(s)", flush=True)
+
+def jump_only():
+    """bootx with the kernel/ramdisk this iBEC already holds. Payload changes still need [3]-[5]; this is
+    for boot-args and verdict experiments, and it is the only retry that needs neither a pwn nor an upload."""
+    q = common.irec_query() or {}
+    if 'NONC' not in q or 'PWND' in q:
+        sys.exit("--jump needs the device sitting in our iBEC (a previous attempt's [2]); otherwise run the "
+                 "full chain, or `dualboot.py retry --wait` from a fresh pwned DFU")
+    print(f"   chain dir {C}", flush=True)
+    show_env(('build-version', 'ramdisk-size'))
+    show_prev_panic()
+    pre_crumbs = crumb_probe('before bootx')
+    boot_args = None if OSB else RESTORE_BOOT_ARGS
+    if boot_args:
+        print(f"   boot-args {boot_args}", flush=True)
+    tries = max(1, int(os.environ.get('DUALBOOT_RETRY_JUMPS') or 1))
+    print(f"[6] bootx (jump only, {tries} attempt(s))", flush=True)
+    left, back = bootx_and_watch(boot_args, tries)
+    finish_bootx(left, back, pre_crumbs)
+
 def stages_from_firmware():
     open(NEEDS_PWN, 'w').write('firmware sent\n')   # this iBEC is no longer reusable by --resume
     print("[3] firmware", flush=True)
@@ -384,39 +477,8 @@ def stages_from_firmware():
     boot_args = None if OSB else RESTORE_BOOT_ARGS
     if boot_args:
         print(f"   boot-args {boot_args}", flush=True)
-    usb.util.dispose_resources(recovery(10))
-    ok, err = common.irec_command('bootx', may_disconnect=True, boot_args=boot_args)
-    if not ok:
-        print(f"   bootx: {err}", flush=True)
-        if err.startswith('boot-args'):
-            sys.exit("!! not jumping - iBoot would boot the kernel without rd=md0/-v "
-                     "(fix the setenv, then retry from the iBEC that is still up)")
-    left, back = watch_usb()
-    if left is None:
-        print("   verdict: USB never dropped - iBoot refused bootx before the jump", flush=True)
-    elif back is None:
-        print("   verdict: USB stayed down - iBoot jumped (read [rdsetup]/panic text on the screen)", flush=True)
-    else:
-        print(f"   verdict: jumped at +{left:.2f}s, USB back at +{back:.2f}s", flush=True)
-    # A return means either iBoot refused (Recovery) or the kernel reached the restore ramdisk (Restore).
-    q = (common.irec_query() or {}) if (left is None or back is not None) else {}
-    if not q and back is not None:         # Restore mode needs a moment before it answers
-        time.sleep(3)
-        q = common.irec_query() or {}
-    if left is None or (back is not None and q.get('MODE') != 'Restore'):
-        print("   iBoot is at the Recovery prompt - environment after bootx:", flush=True)
-        show_crumbs(pre_crumbs)
-        show_env(('boot-args', 'tc-path', 'loadaddr', 'filesize', 'ramdisk-size',
-                  'build-version', 'panic'))
-        sys.exit("!! bootx did not start the kernel "
-                 f"(NONC {str(q.get('NONC', '?'))[:16]}...) - iBoot rejected the boot")
-    if back is not None:
-        print("   the kernel took over - the device is in Restore mode", flush=True)
-    try:
-        os.remove(NEEDS_PWN)             # the kernel took over: the next chain starts from a fresh pwn
-    except FileNotFoundError:
-        pass
-    print("[+] chain sent - " + ("2nd Data booting, watch UART" if OSB else "watch [rdsetup] lines on screen / UART"), flush=True)
+    left, back = bootx_and_watch(boot_args, max(1, int(os.environ.get('DUALBOOT_RETRY_JUMPS') or 1)))
+    finish_bootx(left, back, pre_crumbs)
 
 if __name__ == '__main__':
     main()

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Host-side check of a boot chain before it costs a pwned-DFU cycle.
+
+Every wrong-chain attempt so far was visible here first:
+
+  - a payload whose IM4P tag is not in the boot manifest (`krnl` instead of `rkrn`) -> bootx aborts
+    with 0x40040006 before any bypass is consulted;
+  - a chain wrapped with a ticket from the wrong identity (Update vs Erase) or from an older build ->
+    the stock payload digests do not match what iBoot will compare;
+  - an iBEC/iBSS rebuilt from a different patched iBoot than the one the chain was signed around.
+
+Reads only files. Prints one line per payload; exits 1 when something would fail at bootx.
+
+  python lib/chaincheck.py [chain_dir] [--ticket PATH]
+
+Run by `dualboot.py retry` before it touches the device, and by hand when a chain was rebuilt.
+"""
+import glob
+import hashlib
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import osbcfg
+
+# fourccs that are ours by construction: their IM4P digest cannot match Apple's ticket, so a mismatch is
+# information ("patched"), not a failure.  Everything else must hash to the ticket or bootx will refuse it.
+REBUILT = {'ibec', 'rdsk', 'rtsc', 'rkrn', 'rdtr', 'ibss'}
+
+def ticket_path(explicit=None):
+    for p in (explicit, osbcfg.out('apticket.im4m'), osbcfg.TICKET):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+def nonce_of(im4m):
+    n = getattr(im4m, 'apnonce', None)
+    return bytes(n).hex() if n else ''
+
+def _read(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+def analyse(chain_dir, ticket=None):
+    """[(name, fourcc, state, detail)] and [problem]. state is one of ok/patched/FAIL."""
+    from pyimg4 import IM4M, IMG4
+    rows, problems = [], []
+    tpath = ticket_path(ticket)
+    if tpath is None:
+        return [('ticket', '-', 'FAIL', 'no APTicket (run prepare_tickets)')], ['no APTicket']
+    try:
+        im4m = IM4M(_read(tpath))
+    except Exception as e:
+        row = ('ticket', '-', 'FAIL', f'cannot parse: {type(e).__name__}: {e}')
+        return [row], [f'{os.path.basename(tpath)} does not parse - rebuild the tickets']
+    tags = {im.fourcc for im in im4m.images}
+    ticket_nonce = nonce_of(im4m)
+    rows.append(('ticket', '-', 'ok', f'{os.path.basename(tpath)} nonce {ticket_nonce[:16]}..., '
+                                     f'{len(tags)} types'))
+    files = sorted(glob.glob(os.path.join(chain_dir, '*.img4')))
+    if not files:
+        problems.append(f'no .img4 payloads in {chain_dir}')
+    if not os.path.exists(os.path.join(chain_dir, 'iBSS.raw')):
+        problems.append('iBSS.raw is missing (step [1] cannot start)')
+    for p in files:
+        name = os.path.basename(p)
+        try:
+            g = IMG4(_read(p))
+            fourcc = g.im4p.fourcc
+            digest = hashlib.sha384(g.im4p.output()).digest()
+        except Exception as e:
+            rows.append((name, '-', 'FAIL', f'cannot parse: {type(e).__name__}: {e}'))
+            problems.append(f'{name} does not parse')
+            continue
+        if fourcc not in tags:
+            rows.append((name, fourcc, 'FAIL', 'tag not in the boot manifest - bootx aborts (0x40040006)'))
+            problems.append(f'{name}: {fourcc!r} is not in the ticket')
+            continue
+        entry = next(i for i in im4m.images if i.fourcc == fourcc)
+        matches = getattr(entry, 'digest', b'') == digest
+        wrapped = g.im4m is not None and nonce_of(g.im4m) != ticket_nonce
+        if wrapped:
+            rows.append((name, fourcc, 'FAIL', 'wrapped with a different APNonce than the ticket'))
+            problems.append(f'{name}: its IM4M does not match {os.path.basename(tpath)}')
+        elif matches:
+            rows.append((name, fourcc, 'ok', 'stock payload, digest matches the ticket'))
+        elif fourcc in REBUILT:
+            rows.append((name, fourcc, 'patched', 'rebuilt by us - digest differs on purpose'))
+        else:
+            rows.append((name, fourcc, 'FAIL', 'digest does not match the ticket (wrong build/identity?)'))
+            problems.append(f'{name}: digest is not the ticket digest')
+    return rows, problems
+
+def report(chain_dir, ticket=None):
+    rows, problems = analyse(chain_dir, ticket)
+    print(f"chain {chain_dir}")
+    for name, fourcc, state, detail in rows:
+        print(f"  {state:8s} {name:24s} {fourcc or '-':5s} {detail}")
+    for p in problems:
+        print(f"  ! {p}")
+    print(f"  {'OK' if not problems else 'NOT SENDABLE'}: {len(rows) - 1} payloads, {len(problems)} problem(s)")
+    return problems
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    ticket = None
+    if '--ticket' in argv:
+        i = argv.index('--ticket')
+        ticket = argv[i + 1]
+        del argv[i:i + 2]
+    chain = argv[0] if argv else osbcfg.work(os.environ.get('OSB_CHAIN_DIR', 'chain-stock'))
+    if not os.path.isdir(chain):
+        sys.exit(f"chaincheck: no chain directory at {chain}")
+    sys.exit(1 if report(chain, ticket) else 0)
+
+if __name__ == '__main__':
+    main()
