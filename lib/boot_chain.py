@@ -132,15 +132,28 @@ def crumb_probe(label):
     raw = getenv('boot-breadcrumbs') or b''
     print(f"   breadcrumbs {label}: {len(raw)} bytes, marker "
           f"{'present' if CRUMB_MARK in raw else 'gone'}", flush=True)
+    return raw
 
-def show_crumbs():
+def crumb_verdict(raw, pre):
+    """Date the post-bootx trace without trusting setenv: an iBoot that rejects the marker still
+    either returns the pre-bootx buffer untouched (replay) or changes it during bootx (this run)."""
+    if CRUMB_MARK in raw:
+        return 'marker survived - tail is this run'
+    if pre is None:
+        return 'no marker and no pre-bootx snapshot - tail may be replayed from NVRAM'
+    if raw == pre:
+        return f'identical to the {len(pre)}-byte pre-bootx buffer - tail replayed, not this run'
+    if raw.startswith(pre):
+        return f'{len(raw) - len(pre)} bytes appended after bootx - tail is this run'
+    return 'buffer differs from the pre-bootx snapshot - written during bootx (tail is this run)'
+
+def show_crumbs(pre=None):
     """print boot-breadcrumbs decoded: after a refused bootx it is the only trace iBoot leaves over USB"""
     raw = getenv('boot-breadcrumbs')
     if raw is None:
         print("   boot-breadcrumbs = <rejected>", flush=True)
         return
-    print("   breadcrumb marker survived: "
-          f"{'yes - tail is this run' if CRUMB_MARK in raw else 'no - tail replayed from NVRAM'}", flush=True)
+    print("   breadcrumb marker survived: " + crumb_verdict(raw, pre), flush=True)
     for line in common.breadcrumbs_report(raw):
         print("   " + line, flush=True)
 
@@ -307,7 +320,7 @@ def stages_from_firmware():
     send('DeviceTree.img4', 'devicetree')
     send('SEP.img4', 'rsepfirmware')
     print(" - Kernelcache.img4", flush=True); upload('Kernelcache.img4')
-    crumb_probe('before bootx')
+    pre_crumbs = crumb_probe('before bootx')
     print("[6] bootx", flush=True)
     # Restore ramdisks need the same boot-args MobileDevice uses. The OS B chain bakes its args into
     # iBoot.osb.raw instead, so it must not have restore args forced on it here.
@@ -332,7 +345,7 @@ def stages_from_firmware():
         q = common.irec_query() or {}
     if left is None or (back is not None and q.get('MODE') != 'Restore'):
         print("   iBoot is at the Recovery prompt - environment after bootx:", flush=True)
-        show_crumbs()
+        show_crumbs(pre_crumbs)
         show_env(('boot-args', 'tc-path', 'loadaddr', 'filesize', 'ramdisk-size',
                   'build-version', 'panic'))
         sys.exit("!! bootx did not start the kernel "

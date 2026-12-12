@@ -189,8 +189,30 @@ class CrumbMark(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(boot_chain, 'getenv', return_value=b'osb-mark 40040006'), \
              contextlib.redirect_stdout(out):
-            boot_chain.crumb_probe('before bootx')
+            raw = boot_chain.crumb_probe('before bootx')
+        self.assertEqual(raw, b'osb-mark 40040006')
         self.assertIn('before bootx: 17 bytes, marker present', out.getvalue())
+
+    def test_verdict_dates_the_tail_from_the_pre_bootx_snapshot(self):
+        import boot_chain
+        pre = b'<BOOT> 3000c(rkrn) 40040006 <COMMIT>'
+        cases = (
+            (b'osb-mark ' + pre, 'marker survived - tail is this run'),
+            (pre, 'tail replayed, not this run'),
+            (pre + b' <BOOT> ', '8 bytes appended after bootx - tail is this run'),
+            (b'3000c(rkrn) 40040006 <COMMIT> 4003000e(0)', 'written during bootx'),        )
+        for raw, expected in cases:
+            self.assertIn(expected, boot_chain.crumb_verdict(raw, pre))
+        self.assertIn('may be replayed', boot_chain.crumb_verdict(pre, None))
+
+    def test_show_crumbs_uses_the_snapshot_when_setenv_was_rejected(self):
+        import boot_chain
+        pre = b'40040006'
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'getenv', return_value=pre), \
+             contextlib.redirect_stdout(out):
+            boot_chain.show_crumbs(pre)
+        self.assertIn('tail replayed, not this run', out.getvalue())
 
 
 class Nonce(unittest.TestCase):
