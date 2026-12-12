@@ -3,7 +3,7 @@
 usbliter8ctl boot iBSS.raw -> iBEC.img4 + go -> firmware... -> ramdisk -> devicetree -> rsepfirmware
 -> kernel -> bootx.  Unlike `irecovery -c`, every command is sent with a control transfer whose STALL
 (= iBoot rejected the command) is detected; the chain stops before bootx on any failure."""
-import os, subprocess, sys, time
+import os, re, subprocess, sys, time
 import usb.core
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,6 +23,8 @@ OPTIONAL = {'WCH.img4',              # wireless-charging firmware: iPads have no
                                      # ship neither (mk_kernel.py / mk_osb.py then never create the file)
 if OSB: FIRMWARE = [f for f in FIRMWARE if f[0] != 'StaticTrustCache.img4']   # System TC sent as rtsc (mk_osb.py)
 
+TARGET_ECID = None                  # set from the pwned-DFU identity in main(); guards the iBSS->iBEC handoff
+
 def recovery(timeout=40, hint=''):
     """a Recovery device whose string descriptors answer (a half-torn-down one after `go` does not)"""
     end = time.time() + timeout
@@ -30,7 +32,13 @@ def recovery(timeout=40, hint=''):
         d = usb.core.find(idVendor=0x05ac, idProduct=0x1281)
         if d:
             try:
-                if 'CPID:8030' in (d.serial_number or ''): return d
+                serial = d.serial_number or ''
+                if 'CPID:8030' in serial:
+                    m = re.search(r'\bECID:([0-9a-f]+)\b', serial, re.I)
+                    if m and TARGET_ECID is not None and int(m.group(1), 16) != TARGET_ECID:
+                        sys.exit(f"!! a different iPhone appeared in Recovery (ECID {m.group(1)}) - "
+                                 "connect only the target device and retry")
+                    return d
             except (ValueError, usb.core.USBError):
                 pass
             usb.util.dispose_resources(d)
@@ -71,7 +79,13 @@ def send(name, c, pause=0):
     if pause: time.sleep(pause)
 
 def main():
+    global TARGET_ECID
     q = common.irec_query() or {}
+    try:
+        ecid = str(q.get('ECID', '')).strip().lower().replace('0x', '')
+        TARGET_ECID = int(ecid, 16) if ecid else None
+    except ValueError:
+        TARGET_ECID = None
     if RESUME:                           # iBEC already up (an earlier run died after [2]): continue from firmware
         if 'NONC' not in q or 'PWND' in q: sys.exit("--resume needs the device sitting in iBEC")
         print("[resume] iBEC already up - skipping [1]/[2]", flush=True)

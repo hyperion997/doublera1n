@@ -122,10 +122,15 @@ set DUALBOOT_HOME=D:\dualboot-work
 ```
 
 SSH is tunnelled with `pymobiledevice3 usbmux forward`; `iproxy` is not needed. `install`/`remove` read the rdsetup
-result from the RP2350 UART, so plug the board in and (if Windows picks the wrong port) name it:
+result from the RP2350 UART when the board exposes the iPad's serial console (B4-style boards), or over the setup
+ramdisk's own USB relay otherwise. The relay (`src/rdsetup_usbrelay.c`) is built into `payload/setup` and staged by
+`mk_setuprd.py`; it turns the phone into a USB mux so the host can read rdsetup's output even on a Waveshare
+RP2350-USB-A board, which only exposes the usbliter8 exploit console. If Windows picks the wrong UART port (or the
+board has no UART), the relay is used automatically:
 ```
 set OSB_SERIAL=COM5
 ```
+Set `OSB_NO_USB_RELAY=1` to force the old direct-rdsetup/UART-only ramdisk.
 
 If `ssh` refuses the workspace key as "too open" (Windows ACLs from copying the folder), restrict it to your account: `icacls <workspace>\out\osb_ssh\id_ed25519 /inheritance:r /grant:r "%USERNAME%:R"`.
 
@@ -152,7 +157,7 @@ Every patch site is found again in the IPSW of the build you pick. If Apple chan
 ./dualboot.py precheck --build <build> --ipsw <file|URL> # an IPSW you fetched yourself
 ```
 
-TSS: if Apple doesn't sign the build anymore (old builds, betas), the newest signed build's ticket is used for the setup chain, the patched iBoot doesn't check AP images. Once installed, 2nd Data uses the ticket installed on the phone (read over UART), this UART require you to have this kind of board:
+TSS: if Apple doesn't sign the build anymore (old builds, betas), the newest signed build's ticket is used for the setup chain, the patched iBoot doesn't check AP images. Once installed, 2nd Data uses the ticket installed on the phone (read over the setup UART or its USB relay), so either a UART-capable board or the relay works:
 
 ![B4 PICO DFU board (RP2350, Lightning plug + USB-C): pwned DFU and UART over the Lightning port](pico_uart.jpg)
 

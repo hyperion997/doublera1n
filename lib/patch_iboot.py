@@ -98,6 +98,44 @@ def patch_validate(d, log):
     log.append(f"validate      @0x{off:x}: b.ne -> nop ; mov x0,x20 -> mov x0,#0")
 
 # ---------------------------------------------------------------- 2. boot-args
+def bootargs_slot(d, size):
+    """A place for the boot-args literal in the mBoot header's alignment gap.
+
+    The image header records where the read-only content ends and where the writable data starts; the bytes
+    between those two page-aligned addresses are padding the loader never uses.  Keeping the literal there is
+    safer than reusing a zero run at the end of a code page (the old search): that padding is inside a mapped,
+    executable text page and can be overwritten by iBoot's own scratch use, while the header gap is outside
+    every loaded string/constant.  24B119 puts these fields at 0x380/0x390/0x398 and 23F84 0x80 earlier at
+    0x300/0x310/0x318; kpf.set_layout() has already picked the right pair."""
+    if size < 1:
+        raise SystemExit("bootargs: empty literal")
+    base, content_end, data_start = _layout.BASE, _layout.CONTENT_END, _layout.DATA_START
+    if content_end is None:
+        raise SystemExit("bootargs: this iBoot header has no content-end/data pair")
+    lo, hi = content_end - base, data_start - base
+    if not (0 < lo < hi <= len(d)):
+        raise SystemExit("bootargs: invalid read-only/data boundaries in the iBoot header")
+    if any(d[lo:hi]):
+        raise SystemExit("bootargs: read-only/data alignment gap is not empty")
+    slot = (hi - size - 16) & ~0xF
+    if slot < lo + 16:
+        raise SystemExit("bootargs: no room in the read-only/data alignment gap")
+    return slot
+
+def bootargs_padding_slot(d, size):
+    """Old fallback: a zero run at the tail of a 4K code page before the data segment."""
+    need = size + 16
+    text_end = _layout.TEXT_END
+    for page_end in range(0x1000, text_end + 1, 0x1000):
+        start = page_end - need
+        if start < 0x1000:
+            continue
+        if d[start:page_end] == b"\0" * need:
+            slot = (start + 0xF) & ~0xF
+            if slot + size <= page_end:
+                return slot
+    return None
+
 def patch_bootargs(d, args, log):
     # the original format is "%s" whose argument is iBoot's own dynamic part ("rd=md0[ -progress][ -restore]"
     # when a ramdisk is loaded, else empty) -> keep it in front so ramdisk boots still get rd=md0.
@@ -118,23 +156,19 @@ def patch_bootargs(d, args, log):
             sites.append(off)
     if len(sites) != 1: raise SystemExit(f"bootargs: sites {list(map(hex, sites))}")
     site = sites[0]
-    # find a zero run at the tail of a 4K page in __TEXT cstring/const area (before data)
-    need = len(lit) + 16
-    text_end = _layout.TEXT_END  # file offset where data starts (from the iBoot header)
-    slot = None
-    for page_end in range(0x1000, text_end + 1, 0x1000):
-        start = page_end - need
-        if start < 0x1000: continue
-        if d[start:page_end] == b"\0" * need:
-            # make sure the zero run really extends (padding, not a string terminator run)
-            slot = (start + 0xF) & ~0xF
-            if slot + len(lit) <= page_end: break
-            slot = None
-    if slot is None: raise SystemExit("bootargs: no slot")
+    try:
+        slot = bootargs_slot(d, len(lit))
+        where = "header alignment padding"
+    except SystemExit as e:
+        # keep older/unknown headers bootable: fall back to the page-tail padding search
+        slot = bootargs_padding_slot(d, len(lit))
+        if slot is None:
+            raise SystemExit(str(e))
+        where = "code-page padding (header gap unavailable)"
     p32(d, site, enc_adrp(2, site, slot))
     p32(d, site + 4, enc_add_imm(2, 2, slot & 0xFFF))
     d[slot:slot + len(lit)] = lit
-    log.append(f"boot-args     @0x{site:x}: format -> 0x{slot:x} \"{args}\"")
+    log.append(f"boot-args     @0x{site:x}: format -> 0x{slot:x} ({where}) \"{args}\"")
     return slot
 
 # ---------------------------------------------------------------- 3. memboot -> fsboot

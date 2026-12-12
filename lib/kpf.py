@@ -19,17 +19,24 @@ import json, os, struct, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = 0x19C050000      # iBoot load address  - replaced by set_layout() from the image header
 TEXT_END = 0x1EC000     # file offset of iBoot's data (end of code) - likewise
+CONTENT_END = None      # virtual address where the read-only content ends (header field)
+DATA_START = None       # virtual address where the writable data starts (header field)
 
 def set_layout(d):
-    """Take iBoot's load address and data start from its own header (T8030 mBoot, iOS 27.0-27.2:
-    0x380 = load address, 0x398 = first data address) instead of build-specific constants.
-    At least one T8030/A13 23F84 build has this whole header shifted 0x80 earlier (0x300/0x318,
-    alongside its banner string moving from 0x300 to 0x280) - try both rather than hardcode either."""
-    global BASE, TEXT_END
-    for base_off, data_off in ((0x380, 0x398), (0x300, 0x318)):
-        base, data = struct.unpack_from('<Q', d, base_off)[0], struct.unpack_from('<Q', d, data_off)[0]
+    """Take iBoot's load address, content end and data start from its own header (T8030 mBoot, iOS 27.0-27.2:
+    0x380 = load address, 0x390 = read-only content end, 0x398 = first data address) instead of build-specific
+    constants. At least one T8030/A13 23F84 build has this whole header shifted 0x80 earlier
+    (0x300/0x310/0x318, alongside its banner string moving from 0x300 to 0x280) - try both rather than hardcode
+    either. The zero gap between content_end and data_start is the verified padding the boot-args literal lives in."""
+    global BASE, TEXT_END, CONTENT_END, DATA_START
+    for base_off, content_off, data_off in ((0x380, 0x390, 0x398), (0x300, 0x310, 0x318)):
+        if data_off + 8 > len(d):
+            continue
+        base, content, data = (struct.unpack_from('<Q', d, off)[0] for off in (base_off, content_off, data_off))
         if not (base & 0xFFF or data & 0xFFF) and base < data <= base + len(d):
             BASE, TEXT_END = base, data - base
+            # content_end is only a hint for the boot-args slot; older headers may not carry it
+            CONTENT_END, DATA_START = (content, data) if base + 0x1000 <= content < data else (None, None)
             return BASE, TEXT_END
     raise SystemExit(f"iBoot header: unexpected layout, no known header offset gave a valid base/data pair "
                       f"(len=0x{len(d):x})")
