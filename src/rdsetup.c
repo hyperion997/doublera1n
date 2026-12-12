@@ -38,6 +38,7 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <removefile.h>
+#include <time.h>
 
 typedef unsigned int io_object_t, io_iterator_t, io_service_t, kern_return_t_;
 extern const unsigned int kIOMainPortDefault;
@@ -121,21 +122,33 @@ static int list_volumes(char *found_bsd, size_t n, int *count_named) {
     return cnt;
 }
 
-static long copied_files, skipped;
+static long copied_files, copied_dirs, skipped;
+static time_t last_copy_report;
 static int skip_staged = 0;   /* staged_system_apps is copied too: OS B installs them with SystemAppMigrator (jbinit/sysapps.m) */
 static int copy_cb(int what, int stage, copyfile_state_t s, const char *src, const char *dst, void *ctx) {
     (void)s; (void)dst; (void)ctx;
     if (stage == COPYFILE_START && what == COPYFILE_RECURSE_DIR) {
         const char *b = strrchr(src, '/'); b = b ? b + 1 : src;
         if (skip_staged && !strcmp(b, "staged_system_apps")) { skipped++; return COPYFILE_SKIP; }
+        copied_dirs++;
     }
-    if (stage == COPYFILE_FINISH && what == COPYFILE_RECURSE_FILE) copied_files++;
+    if (stage == COPYFILE_FINISH && what == COPYFILE_RECURSE_FILE) {
+        copied_files++;
+        /* the template copy is minutes of silence on a USB relay/UART; report at most every 5s */
+        time_t now = time(NULL);
+        if (now - last_copy_report >= 5) {
+            last_copy_report = now;
+            say("copy: %ld files, %ld dirs ...", copied_files, copied_dirs);
+        }
+    }
     if (stage == COPYFILE_ERR) { say("  copy error %s: %s", src, strerror(errno)); return COPYFILE_CONTINUE; }
     return COPYFILE_CONTINUE;
 }
 
 static int copy_template(const char *from, const char *to) {
     say("copy template %s -> %s", from, to);
+    copied_files = copied_dirs = skipped = 0;
+    last_copy_report = 0;
     copyfile_state_t st = copyfile_state_alloc();
     copyfile_state_set(st, COPYFILE_STATE_STATUS_CB, (const void *)copy_cb);
     int r = copyfile(from, to, st, COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_NOFOLLOW);

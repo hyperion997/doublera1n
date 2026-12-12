@@ -67,7 +67,7 @@ class SetupRamdisk(unittest.TestCase):
             old = mk_setuprd.RDSETUP
             mk_setuprd.RDSETUP = payload
             try:
-                mk_setuprd.rewrite_ramdisk(image, 'install')
+                mk_setuprd.rewrite_ramdisk(image, 'install', relay=None)
             finally:
                 mk_setuprd.RDSETUP = old
             self.assertEqual(os.path.getsize(image), size)
@@ -98,7 +98,7 @@ class SetupRamdisk(unittest.TestCase):
             old = mk_setuprd.RDSETUP
             mk_setuprd.RDSETUP = payload
             try:
-                mk_setuprd.rewrite_ramdisk(image, 'install')
+                mk_setuprd.rewrite_ramdisk(image, 'install', relay=None)
             finally:
                 mk_setuprd.RDSETUP = old
             with reader.open_image(image) as container:
@@ -120,8 +120,8 @@ class SetupRamdisk(unittest.TestCase):
             old = mk_setuprd.RDSETUP
             mk_setuprd.RDSETUP = payload
             try:
-                mk_setuprd.rewrite_ramdisk(image, 'install')
-                mk_setuprd.rewrite_ramdisk(image, 'remove')
+                mk_setuprd.rewrite_ramdisk(image, 'install', relay=None)
+                mk_setuprd.rewrite_ramdisk(image, 'remove', relay=None)
             finally:
                 mk_setuprd.RDSETUP = old
             with reader.open_image(image) as container:
@@ -129,6 +129,34 @@ class SetupRamdisk(unittest.TestCase):
                 self.assertEqual(
                     volume.read_inode(volume.lookup('/usr/local/share/dualboot/mode')),
                     b'remove\n')
+
+
+    def test_rewrite_stages_the_usb_relay_and_its_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = os.path.join(tmp, 'ramdisk.raw')
+            make_ramdisk(image)
+            payload = os.path.join(tmp, 'rdsetup')
+            relay = os.path.join(tmp, 'rdsetup_usbrelay')
+            with open(payload, 'wb') as f:
+                f.write(b'rdsetup child\n')
+            with open(relay, 'wb') as f:
+                f.write(b'usb relay parent\n')
+            old = mk_setuprd.RDSETUP
+            mk_setuprd.RDSETUP = payload
+            try:
+                mk_setuprd.rewrite_ramdisk(image, 'install', relay=relay,
+                                           ecid='0012313E11E3C02E')
+            finally:
+                mk_setuprd.RDSETUP = old
+            with reader.open_image(image) as container:
+                volume = container.volume(0)
+                restored = volume.lookup('/usr/local/bin/restored_external')
+                self.assertEqual(volume.read_inode(restored), b'usb relay parent\n')
+                child = volume.lookup('/usr/local/bin/rdsetup')
+                self.assertEqual(volume.read_inode(child), b'rdsetup child\n')
+                serial = volume.lookup('/usr/local/share/dualboot/usb-serial')
+                self.assertEqual(volume.read_inode(serial),
+                                 b'doublera1n-install-0012313e11e3c02e\n')
 
 
 if __name__ == '__main__':

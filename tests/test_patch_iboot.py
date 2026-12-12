@@ -1,0 +1,108 @@
+"""iBoot boot-args placement: the literal must live in the mBoot header's alignment gap."""
+import os
+import struct
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'lib'))
+
+import kpf  # noqa: E402
+import patch_iboot  # noqa: E402
+
+BASE = 0x19C050000
+
+
+def make_image(layout, content=0x100123, data=0x102000, size=0x200000):
+    d = bytearray(b'\xAA' * size)
+    base_off, content_off, data_off = layout
+    struct.pack_into('<Q', d, base_off, BASE)
+    struct.pack_into('<Q', d, content_off, BASE + content)
+    struct.pack_into('<Q', d, data_off, BASE + data)
+    d[content:data] = b'\0' * (data - content)
+    return d
+
+
+def make_site(d, fmt=0x1000, site=0x2000):
+    d[fmt:fmt + 3] = b'%s\0'
+    d[fmt - 1] = 0
+    struct.pack_into('<I', d, site, patch_iboot.enc_adrp(2, site, fmt))
+    struct.pack_into('<I', d, site + 4, patch_iboot.enc_add_imm(2, 2, fmt & 0xFFF))
+    struct.pack_into('<I', d, site + 8, 0x910003E0)    # add x0, sp, #0
+    struct.pack_into('<I', d, site + 12, 0x52808001)   # mov w1, #0x400
+    struct.pack_into('<I', d, site + 16, 0x94000000)   # bl ...
+
+
+class Layout(unittest.TestCase):
+    LAYOUTS = {
+        '24B119': (0x380, 0x390, 0x398),
+        '23F84': (0x300, 0x310, 0x318),
+    }
+
+    def tearDown(self):
+        kpf.CONTENT_END = kpf.DATA_START = None
+
+    def test_detects_both_header_offsets(self):
+        for name, layout in self.LAYOUTS.items():
+            with self.subTest(name=name):
+                d = make_image(layout)
+                kpf.set_layout(d)
+                self.assertEqual(kpf.BASE, BASE)
+                self.assertEqual(kpf.CONTENT_END, BASE + 0x100123)
+                self.assertEqual(kpf.DATA_START, BASE + 0x102000)
+                self.assertEqual(kpf.TEXT_END, 0x102000)
+
+    def test_invalid_content_field_keeps_legacy_layout(self):
+        layout = self.LAYOUTS['24B119']
+        d = make_image(layout)
+        struct.pack_into('<Q', d, layout[1], 0)
+        kpf.set_layout(d)
+        self.assertIsNone(kpf.CONTENT_END)
+        self.assertIsNone(kpf.DATA_START)
+        self.assertEqual(kpf.TEXT_END, 0x102000)
+
+
+class BootArgsSlot(unittest.TestCase):
+    def tearDown(self):
+        kpf.CONTENT_END = kpf.DATA_START = None
+
+    def test_slot_is_inside_the_empty_gap(self):
+        for name, layout in Layout.LAYOUTS.items():
+            with self.subTest(name=name):
+                d = make_image(layout)
+                kpf.set_layout(d)
+                slot = patch_iboot.bootargs_slot(d, len(b'-v serial=3\0'))
+                lo, hi = kpf.CONTENT_END - BASE, kpf.DATA_START - BASE
+                self.assertGreaterEqual(slot, lo)
+                self.assertLessEqual(slot + len(b'-v serial=3\0'), hi)
+                self.assertEqual(d[slot:slot + len(b'-v serial=3\0')],
+                                 b'\0' * len(b'-v serial=3\0'))
+
+    def test_non_empty_gap_is_rejected(self):
+        d = make_image(Layout.LAYOUTS['24B119'])
+        kpf.set_layout(d)
+        d[0x100123] = 0x41
+        with self.assertRaises(SystemExit):
+            patch_iboot.bootargs_slot(d, 32)
+
+    def test_patch_bootargs_moves_the_format_string(self):
+        for name, layout in Layout.LAYOUTS.items():
+            with self.subTest(name=name):
+                d = make_image(layout)
+                make_site(d)
+                kpf.set_layout(d)
+                site = 0x2000
+                log = []
+                slot = patch_iboot.patch_bootargs(d, '-v test', log)
+                target = (patch_iboot.adrp_target(patch_iboot.u32(d, site), site)
+                          + patch_iboot.add_imm(patch_iboot.u32(d, site + 4)))
+                self.assertEqual(target, slot)
+                self.assertEqual(d[slot:slot + 7], b'-v test')
+                self.assertEqual(d[slot + 7], 0)
+                self.assertIn('header alignment padding', log[0])
+                lo, hi = kpf.CONTENT_END - BASE, kpf.DATA_START - BASE
+                self.assertTrue(lo <= slot < hi)
+
+
+if __name__ == '__main__':
+    unittest.main()

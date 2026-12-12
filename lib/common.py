@@ -322,8 +322,9 @@ class Workspace:
         e.update({k: str(v) for k, v in extra.items()})
         return e
 
-    def py(self, script, *args, **kw):
-        return run(sys.executable, os.path.join(DUALBOOT, script), *args, env=self.env(), **kw)
+    def py(self, script, *args, extra_env=None, **kw):
+        return run(sys.executable, os.path.join(DUALBOOT, script), *args,
+                   env=self.env(**(extra_env or {})), **kw)
 
 # ----------------------------------------------------------------------------------------------- serial
 SERIAL_GLOB = os.environ.get('OSB_SERIAL') or ('/dev/cu.usbmodem*' if not IS_WINDOWS else '')

@@ -23,8 +23,14 @@ import macho
 
 ROOT = os.path.dirname(HERE)
 RDSETUP = os.environ.get('OSB_RDSETUP') or os.path.join(ROOT, 'payload/setup/rdsetup')
+USBRELAY = os.environ.get('OSB_USBRELAY') or os.path.join(ROOT, 'payload/setup/rdsetup_usbrelay')
+RELAY = os.environ.get('OSB_NO_USB_RELAY') != '1' and os.path.isfile(USBRELAY)
 NATIVE = os.environ.get('OSB_NATIVE') == '1'
 USE_HDIUTIL = not NATIVE and sys.platform == 'darwin' and shutil.which('hdiutil') is not None
+
+
+def relay_serial(ecid, mode):
+    return f'doublera1n-{mode}-{int(str(ecid), 16):016x}'
 
 def sh(*a):
     r = subprocess.run(a, capture_output=True, text=True)
@@ -68,7 +74,31 @@ def _replace_file(entry, data, mode):
     entry.internal_flags &= writer.INODE_PRESERVED_FLAGS
     entry.uncompressed_size = None
 
-def _add_mode_file(root, mode):
+def _put_file(directory, name, data, mode):
+    now = time.time_ns()
+    entry = _find(directory, name)
+    if entry is None:
+        entry = writer.Entry(name=name, mode=writer.S_IFREG | mode,
+                             uid=directory.uid, gid=directory.gid,
+                             times=(now,) * 4, data=data)
+        directory.children.append(entry)
+        directory.children.sort(key=lambda e: e.name)
+    else:
+        _replace_file(entry, data, mode)
+
+def _stage_tree(root, mode, relay, ecid):
+    """Replace restored_external and add rdsetup/the relay's config files to the APFS tree."""
+    target = _walk(root, 'usr/local/bin/restored_external')
+    if target is None:
+        sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
+    if target.is_dir or target.is_symlink:
+        sys.exit("!! restore ramdisk's usr/local/bin/restored_external is not a regular file")
+    with open(relay or RDSETUP, 'rb') as f:
+        _replace_file(target, f.read(), 0o755)
+    if relay:
+        bindir = _walk(root, 'usr/local/bin')
+        with open(RDSETUP, 'rb') as f:
+            _put_file(bindir, 'rdsetup', f.read(), 0o755)
     share = _walk(root, 'usr/local/share')
     if share is None:
         sys.exit("!! restore ramdisk has no usr/local/share")
@@ -80,19 +110,12 @@ def _add_mode_file(root, mode):
                                 times=share.times or (now,) * 4)
         share.children.append(dualboot)
         share.children.sort(key=lambda e: e.name)
-    data = (mode + '\n').encode('ascii')
-    entry = _find(dualboot, 'mode')
-    if entry is None:
-        entry = writer.Entry(name='mode', mode=writer.S_IFREG | 0o644,
-                             uid=share.uid, gid=share.gid, times=(now,) * 4,
-                             data=data)
-        dualboot.children.append(entry)
-        dualboot.children.sort(key=lambda e: e.name)
-    else:
-        _replace_file(entry, data, 0o644)
+    _put_file(dualboot, 'mode', (mode + '\n').encode('ascii'), 0o644)
+    if relay and ecid:
+        _put_file(dualboot, 'usb-serial', (relay_serial(ecid, mode) + '\n').encode('ascii'), 0o644)
 
-def rewrite_ramdisk(raw, mode):
-    """Replace restored_external and add the mode file, rebuilding the APFS container in place."""
+def rewrite_ramdisk(raw, mode, relay=USBRELAY, ecid=None):
+    """Replace restored_external and add the mode/usb-serial files, rebuilding the APFS container in place."""
     out = raw + '.new'
     if os.path.exists(out):
         os.remove(out)
@@ -103,15 +126,7 @@ def rewrite_ramdisk(raw, mode):
                 sys.exit(f"!! restore ramdisk has {len(volumes)} APFS volumes; expected one")
             volume = volumes[0]
             root = writer.entry_from_volume(volume, writer.ROOT_DIR_INO, '')
-            target = _walk(root, 'usr/local/bin/restored_external')
-            if target is None:
-                sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
-            if target.is_dir or target.is_symlink:
-                sys.exit("!! restore ramdisk's usr/local/bin/restored_external is not a regular file")
-            with open(RDSETUP, 'rb') as f:
-                data = f.read()
-            _replace_file(target, data, 0o755)
-            _add_mode_file(root, mode)
+            _stage_tree(root, mode, relay, ecid)
             spec = writer.VolumeSpec(name=volume.name, uuid=volume.sb.uuid,
                                      role=volume.role, case_sensitive=True, root=root)
             writer.create_container(
@@ -124,9 +139,35 @@ def rewrite_ramdisk(raw, mode):
         raise
     os.replace(out, raw)
 
+def stage_mount(mnt, mode, relay, ecid):
+    """hdiutil equivalent of _stage_tree()."""
+    dst = os.path.join(mnt, 'usr/local/bin/restored_external')
+    if not os.path.exists(dst):
+        sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
+    shutil.copyfile(relay or RDSETUP, dst)
+    os.chmod(dst, 0o755)
+    if relay:
+        shutil.copyfile(RDSETUP, os.path.join(mnt, 'usr/local/bin/rdsetup'))
+        os.chmod(os.path.join(mnt, 'usr/local/bin/rdsetup'), 0o755)
+    config = os.path.join(mnt, 'usr/local/share/dualboot')
+    os.makedirs(config, exist_ok=True)
+    with open(os.path.join(config, 'mode'), 'w') as f:
+        f.write(mode + '\n')
+    if relay and ecid:
+        with open(os.path.join(config, 'usb-serial'), 'w') as f:
+            f.write(relay_serial(ecid, mode) + '\n')
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'install'
     assert mode in ('install', 'remove')
+    relay = USBRELAY if RELAY else None
+    ecid = os.environ.get('OSB_SETUP_ECID', '').strip()
+    if ecid:
+        try:
+            ecid = f'{int(ecid, 16):016x}'
+        except ValueError:
+            sys.exit(f"!! OSB_SETUP_ECID is not hexadecimal: {ecid}")
     ticket = IM4M(open(osbcfg.out('apticket.im4m'), 'rb').read())
     os.makedirs(osbcfg.WORK, exist_ok=True)
     # ramdisk payload (raw APFS image)
@@ -142,19 +183,14 @@ def main():
         sh('hdiutil', 'attach', '-nobrowse', '-owners', 'off', '-noverify', '-imagekey',
            'diskimage-class=CRawDiskImage', '-mountpoint', mnt, raw)
         try:
-            dst = os.path.join(mnt, 'usr/local/bin/restored_external')
-            if not os.path.exists(dst):
-                sys.exit("!! restore ramdisk has no usr/local/bin/restored_external")
-            shutil.copyfile(RDSETUP, dst); os.chmod(dst, 0o755)
-            os.makedirs(os.path.join(mnt, 'usr/local/share/dualboot'), exist_ok=True)
-            open(os.path.join(mnt, 'usr/local/share/dualboot/mode'), 'w').write(mode + '\n')
+            stage_mount(mnt, mode, relay, ecid)
             subprocess.run(['sync'])
         finally:
             sh('hdiutil', 'detach', mnt)
             os.rmdir(mnt)
     else:
         try:
-            rewrite_ramdisk(raw, mode)
+            rewrite_ramdisk(raw, mode, relay, ecid)
         except (reader.APFSError, writer.APFSWriteError) as e:
             sys.exit(f"!! setup ramdisk rewrite failed: {e}")
     data = open(raw, 'rb').read()
@@ -163,17 +199,21 @@ def main():
     ver, = struct.unpack_from('<I', tc, 0); n, = struct.unpack_from('<I', tc, 20)
     assert ver == 1 and len(tc) == 24 + 22 * n, f"unexpected trust cache v{ver} len {len(tc)}"
     ents = [tc[24 + 22 * i:24 + 22 * (i + 1)] for i in range(n)]
-    e = cdhash(RDSETUP) + b'\x02\x00'
-    if e not in ents:
-        ents.append(e)
+    for path in ([relay] if relay else []) + [RDSETUP]:
+        e = cdhash(path) + b'\x02\x00'
+        if e not in ents:
+            ents.append(e)
     ents.sort()
     newtc = tc[:20] + struct.pack('<I', len(ents)) + b''.join(ents)
     open(osbcfg.work(f'setuptc-{mode}.img4'), 'wb').write(
         IMG4(im4p=IM4P(fourcc='rtsc', payload=newtc), im4m=ticket).output())
     open(osbcfg.work(f'setuprd-{mode}.img4'), 'wb').write(
         IMG4(im4p=IM4P(fourcc='rdsk', payload=data), im4m=ticket).output())
+    with open(osbcfg.work(f'setuprd-{mode}.relay'), 'w') as f:
+        f.write(('usb' if relay else 'uart') + (f' {ecid}' if ecid else '') + '\n')
     os.remove(raw)
-    print(f"  setup ramdisk ({mode}): rdsk {len(data)} bytes, rtsc {n} -> {len(ents)} entries")
+    print(f"  setup ramdisk ({mode}): rdsk {len(data)} bytes, rtsc {n} -> {len(ents)} entries"
+          f"{', USB relay' if relay else ', direct rdsetup'}")
 
 if __name__ == '__main__':
     main()

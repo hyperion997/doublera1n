@@ -704,58 +704,82 @@ def prepare_iboot(ws):
             ws.p('out', out), capture=True)
 
 def build_setup_chain(ws, mode):
-    ws.py('mk_setuprd.py', mode, capture=True)
+    ws.py('mk_setuprd.py', mode, capture=True, extra_env={'OSB_SETUP_ECID': ws.ecid})
     ws.py('mk_chain.py', mode, capture=True)
     ws.py('mk_kernel.py', capture=True)     # after mk_chain: replaces its stock kernel/TXM with the patched ones
 
 def setup_boot(ws, mode):
-    """Boot the setup ramdisk and follow rdsetup on the UART. Returns the captured bytes."""
+    """Boot the setup ramdisk and follow rdsetup on the UART and/or the USB relay. Returns the captured bytes."""
+    from setup_usb import Relay, enabled as relay_enabled
     logpath = ws.p('logs', f'setup-{mode}-{time.strftime("%Y%m%d-%H%M%S")}.log')
     ser = serial_source(logpath)
     logpath = uart_log(ser, logpath)
-    if not isinstance(ser, SerialFileTail) and not ser.available():
+    relay = Relay(ws.ecid, mode, logpath) if relay_enabled() else None
+    if not isinstance(ser, SerialFileTail) and not ser.available() and relay is None:
         die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
             "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
     say("boot setup ramdisk ...")
     r, chainlog = run_boot_chain(ws, (), ser)
     if r:
+        if relay:
+            relay.close()
         die("sending the setup chain failed - put the phone back into pwned DFU and retry\n"
             f"    boot chain output: {chainlog}")
     done = [b'SETUP DONE', b'SETUP FAILED'] if mode == 'install' else [b'REMOVE DONE', b'REMOVE FAILED']
     timeout = 2700 if mode == 'install' else 1800
     say(f"waiting for rdsetup ({'create DataB + copy data + read the APTicket' if mode == 'install' else 'delete DataB'}) "
         f"- up to {timeout // 60} minutes; every [rdsetup] step is printed as it arrives ...")
+    if relay:
+        say("reading its output over the USB relay as well (the Waveshare board has no iPad UART)")
     t0 = time.time()
-    st = {'seen': 0, 'last_data': t0, 'last_beat': t0, 'last_rds': '', 'last_any': '', 'stalled': False}
-    def progress(buf):
-        new = buf[st['seen']:]
-        st['seen'] = len(buf)
-        if new:
-            st['last_data'] = time.time(); st['stalled'] = False
-            for raw in new.decode('latin1').replace('\r', '').splitlines():
-                line = raw.strip()
-                if not line:
-                    continue
-                st['last_any'] = line
-                if line.startswith('[rdsetup]'):      # every real step; the raw TKT hex lines are not prefixed
-                    st['last_rds'] = line
-                    print(f"    {line[:150]}", flush=True)
-        now = time.time()
-        if now - st['last_beat'] < 60:
+    st = {'last_data': t0, 'last_beat': t0, 'last_rds': '', 'last_any': '', 'stalled': False}
+
+    def feed(new):
+        if not new:
             return
-        st['last_beat'] = now
-        elapsed = int(now - t0); idle = int(now - st['last_data'])
-        stage = st['last_rds'] or st['last_any'] or '(no UART output at all)'
-        print(f"   ...  {elapsed // 60}m{elapsed % 60:02d}s elapsed, UART quiet {idle}s: {stage[:120]}", flush=True)
-        if idle >= 180 and not st['stalled']:
-            st['stalled'] = True
-            print("        no UART data for 3 minutes - if this keeps up the setup ramdisk is stuck "
-                  "(last step above)", flush=True)
-        q = irec_query()
-        if q and q.get('MODE') in ('DFU', 'Recovery'):
-            print(f"        device is back in {q['MODE']} - the setup boot did not reach the ramdisk", flush=True)
-            die(f"bootx failed (device in {q['MODE']}) - boot chain output: {chainlog}, UART log: {logpath}")
-    hit = ser.wait_for(done, timeout=timeout, progress=progress, fail=SETUP_FAILURE_MARKERS)
+        st['last_data'] = time.time(); st['stalled'] = False
+        for raw in new.decode('latin1').replace('\r', '').splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            st['last_any'] = line
+            if line.startswith('[rdsetup]'):      # every real step; the raw TKT hex lines are not prefixed
+                st['last_rds'] = line
+                print(f"    {line[:150]}", flush=True)
+
+    hit = None
+    try:
+        while time.time() - t0 < timeout:
+            feed(ser.pump(0.5))
+            if relay:
+                new = relay.poll()
+                if new:
+                    ser.buf += new             # one combined buffer for ticket/result parsing
+                    feed(new)
+            hit = next((n for n in done if n in ser.buf), None)
+            if hit is not None:
+                break
+            hit = next((f for f in SETUP_FAILURE_MARKERS if f in ser.buf), None)
+            if hit is not None:
+                break
+            now = time.time()
+            if now - st['last_beat'] < 60:
+                continue
+            st['last_beat'] = now
+            elapsed = int(now - t0); idle = int(now - st['last_data'])
+            stage = st['last_rds'] or st['last_any'] or '(no device output at all)'
+            print(f"   ...  {elapsed // 60}m{elapsed % 60:02d}s elapsed, quiet {idle}s: {stage[:120]}", flush=True)
+            if idle >= 180 and not st['stalled']:
+                st['stalled'] = True
+                print("        no device output for 3 minutes - if this keeps up the setup ramdisk is stuck "
+                      "(last step above)", flush=True)
+            q = irec_query()
+            if q and q.get('MODE') in ('DFU', 'Recovery'):
+                print(f"        device is back in {q['MODE']} - the setup boot did not reach the ramdisk", flush=True)
+                die(f"bootx failed (device in {q['MODE']}) - boot chain output: {chainlog}, log: {logpath}")
+    finally:
+        if relay:
+            relay.close()
     if hit is None:
         stage = rdsetup_stage(ser.buf)
         print(f"    last rdsetup step: {stage[:150]}" if stage else
@@ -763,7 +787,7 @@ def setup_boot(ws, mode):
         tail = log_tail(ser.buf, drop=('TKT ',))
         if tail:
             print(tail)
-        die(f"no rdsetup result on the UART after {timeout // 60} minutes - full log: {logpath}\n"
+        die(f"no rdsetup result after {timeout // 60} minutes - full log: {logpath}\n"
             f"    boot chain output: {chainlog}")
     if hit in SETUP_FAILURE_MARKERS:
         print(boot_failure_text(ser.buf, hit))
