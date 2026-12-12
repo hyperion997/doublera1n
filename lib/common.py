@@ -333,6 +333,8 @@ class Workspace:
     """~/dualboot-work/<ECID>-<build>: everything device-specific (tickets, builds, ssh key, logs).
     prefix 'os2-' = the 2nd iOS (developing feature), see dualboot.py OS2Workspace."""
     def __init__(self, ecid, profile, prefix=''):
+        if not profile or not profile.get('build'):
+            raise ValueError(f"Workspace({ecid}, {profile!r}): no usable APFS/iOS profile")
         self.ecid = ecid.lower().replace('0x', '').zfill(16)
         self.profile = profile
         self.root = os.path.join(WORKROOT, f"{prefix}{self.ecid}-{profile['build']}")
@@ -342,7 +344,18 @@ class Workspace:
         self.state = json.load(open(self.state_file)) if os.path.exists(self.state_file) else {}
 
     def p(self, *a): return os.path.join(self.root, *a)
-    def save(self): json.dump(self.state, open(self.state_file, 'w'), indent=1)
+    def save(self):
+        """Write state.json atomically: a kill during install must not leave a truncated state."""
+        tmp = self.state_file + '.tmp'
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.state, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.state_file)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def env(self, **extra):
         e = dict(os.environ)
@@ -597,7 +610,11 @@ class SerialFileTail:
     """Same interface as Serial, but follows a log file another UART logger is writing (the port can only have one
     reader). Set DUALBOOT_SERIAL_LOG=/path/to/log to use it."""
     def __init__(self, path):
-        self.f = open(path, 'rb'); self.f.seek(0, 2); self.buf = b''
+        try:
+            self.f = open(path, 'rb')
+        except OSError as e:
+            raise OSError(f"cannot follow the UART log {path!r}: {e}") from e
+        self.f.seek(0, 2); self.buf = b''
 
     def available(self): return True
 

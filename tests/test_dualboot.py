@@ -2,6 +2,8 @@
 
     python -m unittest discover -s tests -v
 """
+import io
+import json
 import os
 import plistlib
 import shutil
@@ -13,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 sys.path.insert(0, os.path.join(HERE, '..', 'lib'))
 
+import common  # noqa: E402
 import dualboot  # noqa: E402
 from apfs import writer  # noqa: E402
 from unittest import mock  # noqa: E402
@@ -87,6 +90,90 @@ class ImagePaths(unittest.TestCase):
         self.assertEqual(dualboot._image_rel('/private/var'), 'private/var')
         self.assertEqual(dualboot._image_rel('.fseventsd'), '.fseventsd')
         self.assertEqual(dualboot._image_rel(' .Trashes '), '.Trashes')
+
+
+class InputHelpers(unittest.TestCase):
+    def test_clean_path_keeps_windows_backslashes(self):
+        with mock.patch.object(dualboot, 'IS_WINDOWS', True):
+            self.assertEqual(dualboot.clean_path(r'C:\Users\Andrew\some file.ipsw '),
+                             r'C:\Users\Andrew\some file.ipsw')
+
+    def test_clean_path_unquotes_and_unescapes_terminal_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, 'a file.ipsw'), 'wb').close()
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(dualboot, 'IS_WINDOWS', False):
+                    self.assertEqual(dualboot.clean_path("'a file.ipsw' "), 'a file.ipsw')
+                    self.assertEqual(dualboot.clean_path(r'a\ file.ipsw'), 'a file.ipsw')
+                    self.assertEqual(dualboot.clean_path(r'no\ such\ file'), r'no\ such\ file')
+            finally:
+                os.chdir(old)
+
+    def test_version_key_orders_numbers(self):
+        self.assertEqual(sorted(['27.9', '27.10', '27.2'], key=dualboot.version_key, reverse=True),
+                         ['27.10', '27.9', '27.2'])
+
+    def test_choose_index_retries_invalid_input(self):
+        with mock.patch('builtins.input', side_effect=['0', 'x', '2']):
+            self.assertEqual(dualboot.choose_index('n? ', 3), 1)
+        with mock.patch('builtins.input', side_effect=EOFError):
+            with self.assertRaises(SystemExit):
+                dualboot.choose_index('n? ', 3)
+
+    def test_profile_or_die_reports_a_missing_profile(self):
+        with mock.patch.object(dualboot, 'find_profile', return_value=None):
+            with self.assertRaises(SystemExit):
+                dualboot.profile_or_die('j181ap', '24B156')
+
+
+class StreamTar(unittest.TestCase):
+    @staticmethod
+    def run_stream(host_rc, remote_rc):
+        class FakeTar:
+            def __init__(self):
+                self.stdout = io.BytesIO()
+            def wait(self):
+                return host_rc
+
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen['cmd'] = cmd
+            return mock.Mock(returncode=remote_rc, stdout='', stderr='remote error' if remote_rc else '')
+
+        with mock.patch.object(dualboot.subprocess, 'Popen', return_value=FakeTar()), \
+             mock.patch.object(dualboot.subprocess, 'run', side_effect=fake_run):
+            ssh = mock.Mock()
+            ssh._base.return_value = []
+            ok = dualboot.stream_tar(ssh, 'src', ['item'], '/dest')
+        return ok, seen['cmd']
+
+    def test_both_exit_codes_are_checked(self):
+        ok, cmd = self.run_stream(0, 0)
+        self.assertTrue(ok)
+        self.assertNotIn('echo done', ' '.join(cmd))
+        self.assertFalse(self.run_stream(1, 0)[0])
+        self.assertFalse(self.run_stream(0, 1)[0])
+
+
+class WorkspaceSave(unittest.TestCase):
+    def test_state_is_written_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = {'build': 'TESTBUILD', 'dir': tmp}
+            with mock.patch.object(common, 'WORKROOT', tmp):
+                ws = common.Workspace('0011223344556677', profile)
+                ws.state.update(installed=True)
+                ws.save()
+                self.assertTrue(os.path.exists(ws.state_file))
+                self.assertFalse(os.path.exists(ws.state_file + '.tmp'))
+                with open(ws.state_file, encoding='utf-8') as f:
+                    self.assertEqual(json.load(f), {'installed': True})
+
+    def test_workspace_rejects_a_missing_profile(self):
+        with self.assertRaises(ValueError):
+            common.Workspace('0011223344556677', None)
 
 
 class Os2Steps(unittest.TestCase):

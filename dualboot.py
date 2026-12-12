@@ -63,6 +63,32 @@ def installed_ws(q):
                 return Workspace(q['ECID'], prof)
     return None
 
+def profile_or_die(board, build):
+    """The profile for board/build, or a clear error instead of Workspace(None)."""
+    prof = find_profile(board, build)
+    if prof is None:
+        die(f"no profile for {board or 'this board'} build {build or '?'} - generate it first:\n"
+            f"    ./dualboot.py profile --ipsw <ipsw> --board {board or '<board>'}")
+    return prof
+
+def choose_index(prompt, count):
+    """Prompt for a 1-based menu entry; an invalid answer (or EOF) asks again."""
+    while True:
+        try:
+            raw = input(prompt).strip()
+        except EOFError:
+            die("no input")
+        if raw.isdigit() and 1 <= int(raw) <= count:
+            return int(raw) - 1
+        warn(f"enter a number between 1 and {count}")
+
+def version_key(text):
+    """Sort key for iOS versions that orders 27.10 after 27.9 (plain strings do not)."""
+    parts = []
+    for piece in str(text or '').replace('-', '.').replace('_', '.').split('.'):
+        parts.append((0, int(piece)) if piece.isdigit() else (1, piece))
+    return parts
+
 def current_device(allow_ibec=True):
     """irecovery view of the phone: pwned DFU, or (allow_ibec) our iBEC already running from an earlier try.
     A device that is re-enumerating can miss the first query, so keep looking briefly before waiting for DFU."""
@@ -129,7 +155,7 @@ def run_boot_chain(ws, args=(), ser=None):
         log.close()
     return p.returncode, logpath
 
-def wait_for_second_data(ws, ecid, timeout=300, ser=None, logpath=''):
+def wait_for_second_data(ws, ecid, timeout=300, ser=None, logpath='', label='2nd Data'):
     """Wait for 2nd Data's SSH while watching the UART. A kernel panic is printed and aborts the wait
     instead of hiding behind the SSH timeout. Returns the UDID, or None if SSH never came up."""
     panicked = []
@@ -158,7 +184,7 @@ def wait_for_second_data(ws, ecid, timeout=300, ser=None, logpath=''):
         marker, start = panicked[0]
         print(boot_failure_text(ser.buf, marker, start))
         what = "kernel panic" if marker in PANIC_MARKERS else "code-signing failure"
-        die(f"2nd Data {what} during boot - full log: {logpath}")
+        die(f"{label} {what} during boot - full log: {logpath}")
     return None
 
 # ------------------------------------------------------------------------------------------- boot
@@ -248,7 +274,7 @@ def cmd_doctor(a):
 def cmd_ssh(a):
     q = irec_query()
     ecid = a.ecid or (q or {}).get('ECID')
-    cands = [Workspace(os.path.basename(d).split('-')[0], find_profile(s.get('board'), s.get('build')))
+    cands = [Workspace(os.path.basename(d).split('-')[0], profile_or_die(s.get('board'), s.get('build')))
              for d, s in (workspaces_for(ecid) if ecid else []) if s.get('installed')]
     if not cands:
         # phone is booted (not in irecovery): take the only installed workspace
@@ -256,7 +282,7 @@ def cmd_ssh(a):
                 if os.path.exists(os.path.join(d, 'state.json')) and not os.path.basename(d).startswith(OS2_PREFIX)]
         alls = [(d, s) for d, s in alls if s.get('installed')]
         if len(alls) != 1: die("cannot tell which phone - use --ecid")
-        d, s = alls[0]; cands = [Workspace(os.path.basename(d).split('-')[0], find_profile(s['board'], s['build']))]
+        d, s = alls[0]; cands = [Workspace(os.path.basename(d).split('-')[0], profile_or_die(s['board'], s['build']))]
     ws = cands[-1]
     udid = device_udid(ws.ecid) or die("no iPhone on USB (is 2nd Data booted?)")
     ssh = SSH(ws, udid); ssh._iproxy()
@@ -288,7 +314,7 @@ def only_installed_ws(ecid=None):
     if len(alls) != 1:
         die("need exactly one installed workspace (use --ecid)")
     d, s = alls[0]
-    return Workspace(os.path.basename(d).split('-')[0], find_profile(s['board'], s['build']))
+    return Workspace(os.path.basename(d).split('-')[0], profile_or_die(s['board'], s['build']))
 
 def cmd_rebuild(a):
     ws = only_installed_ws(a.ecid)
@@ -405,7 +431,8 @@ def version_choices(board):
     local = {p['build']: p for p in list_profiles() if p['board'] == board}
     pub = {b['build']: b for b in public_builds(BOARD_PRODUCTS.get(board, 'iPhone12,3'))}
     out = []
-    for build in sorted(set(local) | set(pub), key=lambda b: (pub.get(b, local.get(b, {})).get('version', ''), b), reverse=True):
+    for build in sorted(set(local) | set(pub),
+                        key=lambda b: (version_key(pub.get(b, local.get(b, {})).get('version', '')), b), reverse=True):
         p, b = local.get(build), pub.get(build)
         ver = (b or p)['version']
         out.append((build, ver, f"iOS {ver} ({build})"))
@@ -428,7 +455,8 @@ def complete_profile(ws):
         say("profile: resolving the daemon patches (commcenter, coreauthd, ctkd, mobileactivationd) ...")
         run(sys.executable, os.path.join(LIB, 'mkprofile.py'), '--userland', ws.profile['dir'],
             '--rootfs', ws.p('rootfs'))
-        ws.profile = find_profile(ws.profile['board'], ws.profile['build'])
+        ws.profile = find_profile(ws.profile['board'], ws.profile['build']) or die(
+            f"the profile for {ws.profile['build']} disappeared while resolving its daemon patches")
 
 def cmd_versions(a):
     board = pick_board(a)
@@ -465,8 +493,7 @@ def cmd_select(a):
         ch = version_choices(board)
         for i, (_, _, label) in enumerate(ch):
             print(f"   {i + 1}. {label}")
-        n = input("   number: ").strip()
-        build, ver = ch[int(n) - 1][:2]
+        build, ver = ch[choose_index("   number: ", len(ch))][:2]
     if not ver.startswith('27'):
         warn(f"iOS {ver or '?'}: this tool targets iOS 27.x (T8030)")
     save_selected(board=board, build=build, version=ver, ipsw=os.path.abspath(a.ipsw) if a.ipsw else '')
@@ -502,15 +529,16 @@ def ipsw_products(path):
 
 def clean_path(p):
     """A path typed or dropped into Terminal: Terminal adds a trailing space and escapes spaces/brackets with '\\';
-    some shells quote it. Returned unchanged when it already exists."""
+    some shells quote it. Windows paths keep their backslashes."""
     import re
-    if os.path.exists(os.path.expanduser(p)):
-        return os.path.expanduser(p)
     q = p.strip()
     if len(q) > 1 and q[0] == q[-1] and q[0] in '\'"':
         q = q[1:-1]
     q = os.path.expanduser(q)
-    return q if os.path.exists(q) else os.path.expanduser(re.sub(r'\\(.)', r'\1', q))
+    if os.path.exists(q) or IS_WINDOWS:
+        return q
+    unescaped = re.sub(r'\\(.)', r'\1', q)
+    return unescaped if os.path.exists(unescaped) else q
 
 def find_ipsw(prof, given=None):
     if given:
@@ -546,7 +574,10 @@ def extract_ipsw(ws, ipsw, extra_keys=()):
             'StaticTrustCache', 'SIO', 'WCHFirmwareUpdater', 'KernelCache', 'DeviceTree', 'iBEC', 'iBSS',
             'RestoreRamDisk', 'RestoreTrustCache', 'RestoreSEP'] + list(extra_keys)
     ident = [b for b in m['BuildIdentities'] if b['Info'].get('DeviceClass', '').lower() == ws.profile['board']
-             and b['Info'].get('RestoreBehavior') == 'Erase'][0]
+             and b['Info'].get('RestoreBehavior') == 'Erase']
+    if not ident:
+        die(f"the IPSW {m.get('ProductBuildVersion')} has no Erase identity for {ws.profile['board']}")
+    ident = ident[0]
     keys = [k for k in keys if k in ident['Manifest']]     # iPads have no WCHFirmwareUpdater (wireless charging)
     for k in keys:
         path = ident['Manifest'][k]['Info']['Path']
@@ -712,7 +743,10 @@ def prepare_tickets(ws):
         man = os.path.join(d, 'BuildManifest.plist')
         m = plistlib.load(open(man, 'rb'))
         ident = [b for b in m['BuildIdentities'] if b['Info'].get('DeviceClass', '').lower() == ws.profile['board']
-                 and b['Info'].get('RestoreBehavior') == 'Erase'][0]
+                 and b['Info'].get('RestoreBehavior') == 'Erase']
+        if not ident:
+            die(f"the signed IPSW {latest['build']} has no Erase identity for {ws.profile['board']}")
+        ident = ident[0]
         fw = [k for k in ('ANE', 'AOP', 'AVE', 'Ap,SecurePageTableMonitor', 'Ap,TrustedExecutionMonitor', 'GFX',
                           'ISP', 'PMP', 'StaticTrustCache', 'SIO', 'WCHFirmwareUpdater') if k in ident['Manifest']]
         want = ['iBSS', 'iBEC', 'KernelCache', 'DeviceTree', 'RestoreSEP', 'RestoreRamDisk', 'RestoreTrustCache'] + fw
@@ -727,6 +761,7 @@ def prepare_tickets(ws):
         ws.state['chain_ipsw'] = chain_ipsw
         ws.save()
     if (os.path.exists(ws.p('out/apticket.im4m')) and os.path.exists(ws.p('out/rsep.img4')) and
+            ws.state.get('ticket_build') == chain_build and
             ticket_matches_device(ws.p('out/apticket.im4m'), irec_query())):
         return
     say("TSS: requesting an APTicket for this phone from Apple ...")
@@ -738,6 +773,8 @@ def prepare_tickets(ws):
         die("sep-firmware not found")
     run(sys.executable, os.path.join(LIB, 'mkimg4.py'), sep[0], ws.p('out/apticket.im4m'), ws.p('out/rsep.img4'),
         '--tag', 'rsep', capture=True)
+    ws.state['ticket_build'] = chain_build
+    ws.save()
 
 def chain_ipsw(ws):
     """The IPSW tree the boot chain is built from: the signed build's parts when the profile is unsigned."""
@@ -922,7 +959,7 @@ def cmd_install(a):
         ch = version_choices(board) or die("no versions available (network?) - use --build or --ipsw")
         for i, (_, _, label) in enumerate(ch):
             print(f"   {i + 1}. {label}")
-        build = ch[int(input("   which number is the iOS installed on the phone? ")) - 1][0]
+        build = ch[choose_index("   which number is the iOS installed on the phone? ", len(ch))][0]
     ver = sel.get('version', '') if sel.get('build') == build else \
         next((v for b, v, _ in version_choices(board) if b == build), '')
     given_ipsw = getattr(a, 'ipsw', None) or (sel.get('ipsw') if sel.get('build') == build else None)
@@ -994,12 +1031,12 @@ def cmd_install(a):
 
 def cmd_remove(a):
     q = wait_dfu(pwned=True)
-    cands = [(d, s) for d, s in workspaces_for(q['ECID']) if s.get('build')]
+    cands = [(d, s) for d, s in workspaces_for(q['ECID']) if s.get('installed')]
     if not cands:
-        die("no workspace for this phone (the setup ramdisk needs the IPSW + ticket) - run install first or "
-            "use the computer it was installed from")
+        die("no installed 2nd Data workspace for this phone (the setup ramdisk needs the IPSW + ticket) - run "
+            "install first or use the computer it was installed from")
     d, s = cands[-1]
-    ws = Workspace(q['ECID'], find_profile(s['board'], s['build']))
+    ws = Workspace(q['ECID'], profile_or_die(s.get('board'), s.get('build')))
     staged = [w for w, st in os2_workspaces(q['ECID']) if st.get('staged')]
     if staged:
         die("a 2nd iOS is installed on this phone (" + ', '.join(os.path.basename(w) for w in staged) + "): its "
@@ -1101,16 +1138,30 @@ def ssh_argv(ssh):
     return ['ssh', *ssh._base(), '-p', str(SSH_PORT), 'root@localhost']
 
 def stream_tar(ssh, src_dir, names, dest, extra_tar=()):
-    """tar src_dir/names | ssh 'tar -x -C dest' (no temp files on either side)."""
+    """tar src_dir/names | ssh 'tar -x -C dest' (no temp files on either side).
+
+    Both sides' exit codes matter: a host tar that cannot read a file and a phone
+    tar that cannot write one must both fail the stream (the old `; echo done`
+    made every remote error look like success).
+    """
     ssh._iproxy()
     # COPYFILE_DISABLE: macOS tar would add an AppleDouble ._<name> file for every file carrying an xattr (quarantine of a
     # downloaded ZIP checkout, provenance) and the phone's tar extracts them as real files (._*.deb in pkgs/ ...)
+    err = tempfile.TemporaryFile()
     tar = subprocess.Popen(['tar', *extra_tar, '-C', src_dir, '-cf', '-', *names], stdout=subprocess.PIPE,
-                           env=dict(os.environ, COPYFILE_DISABLE='1'))
-    rc = subprocess.run(ssh_argv(ssh) + ['-o', 'Compression=no', f'mkdir -p {dest} && tar -C {dest} -xpf - 2>/dev/null; echo done'],
+                           stderr=err, env=dict(os.environ, COPYFILE_DISABLE='1'))
+    rc = subprocess.run(ssh_argv(ssh) + ['-o', 'Compression=no', f'mkdir -p {dest} && tar -C {dest} -xpf -'],
                         stdin=tar.stdout, capture_output=True, text=True)
-    tar.wait()
-    return rc.returncode == 0 and 'done' in rc.stdout
+    tar.stdout.close()
+    host_rc = tar.wait()
+    err.seek(0)
+    host_err = err.read().decode('utf-8', 'replace').strip()
+    err.close()
+    if host_rc:
+        warn(f"local tar from {src_dir} failed ({host_rc}): {host_err[-400:]}")
+    if rc.returncode:
+        warn(f"tar on the phone into {dest} failed ({rc.returncode}): {(rc.stderr or '').strip()[-400:]}")
+    return host_rc == 0 and rc.returncode == 0
 
 def connect_osb(ecid=None, ws=None):
     ws = ws or only_installed_ws(ecid)
@@ -1469,7 +1520,7 @@ def cmd_os2_install(a):
         ch = version_choices(board) or die("no versions available (network?) - use --build or --ipsw")
         for i, (_, _, label) in enumerate(ch):
             print(f"   {i + 1}. {label}")
-        build = ch[int(input("   which iOS for the 2nd iOS? ")) - 1][0]
+        build = ch[choose_index("   which iOS for the 2nd iOS? ", len(ch))][0]
     ver = next((v for b, v, _ in version_choices(board) if b == build), '')
     if not ver:
         import precheck
@@ -1485,8 +1536,13 @@ def cmd_os2_install(a):
         # daemons are patched per iOS build: the same build's copies are valid for the 2nd iOS as well
         shutil.copytree(base.p('build/daemons'), ws.p('build/daemons'), dirs_exist_ok=True)
     say(f"2nd iOS: iOS {prof['version']} ({build}) for {board}, workspace {ws.root}")
+    missing = [f for f in ('apticket.installed.der', 'rsep.img4') if not os.path.exists(base.p('out', f))]
+    if missing:
+        die(f"2nd Data is missing {', '.join(missing)} in {base.p('out')} - reinstall or rebuild 2nd Data first")
     for f in ('apticket.installed.der', 'rsep.img4'):
         shutil.copy2(base.p('out', f), ws.p('out', f))
+    if not os.path.isdir(base.p('out/osb_ssh')):
+        die(f"2nd Data has no SSH key in {base.p('out/osb_ssh')} - reinstall or rebuild 2nd Data first")
     shutil.copytree(base.p('out/osb_ssh'), ws.p('out/osb_ssh'), dirs_exist_ok=True)
     ipsw = find_ipsw(prof, a.ipsw); say(f"IPSW: {ipsw}")
     extract_ipsw(ws, ipsw, extra_keys=OS2_KEYS)
@@ -1519,21 +1575,18 @@ def cmd_os2_boot(a):
         q = wait_dfu(pwned=True); resume = False
     say(f"Boot the 2nd iOS {ws.profile['version']} ({ws.profile['build']}) from {ws.state.get('sysdev')} "
         "[developing feature]" + (" (iBEC already running)" if resume else ""))
-    r = run(sys.executable, os.path.join(LIB, 'boot_chain.py'), '--osbjb', *(['--resume'] if resume else []),
-            env=ws.env(), check=False)
-    if r.returncode:
-        die("sending the boot chain failed - put the phone back into pwned DFU and retry")
+    ser, logpath = open_uart(ws, 'os2-boot')
+    r, chainlog = run_boot_chain(ws, ['--osbjb'] + (['--resume'] if resume else []), ser)
+    if r:
+        die(f"sending the boot chain failed - put the phone back into pwned DFU and retry\n"
+            f"    boot chain output: {chainlog}")
     ws.state['last_boot'] = time.strftime('%Y-%m-%d %H:%M:%S'); ws.save()
     if a.no_wait:
         say("Chain sent."); return
     say("Waiting for the 2nd iOS (SSH) - the first boot unpacks the bootstrap (~2-3 minutes) ...")
-    udid = None
-    for _ in range(150):
-        udid = device_udid(q['ECID'])
-        if udid: break
-        time.sleep(2)
-    if not udid or not SSH(ws, udid).wait(timeout=900):
-        die("the 2nd iOS did not come up on SSH - read the UART log / verbose boot (developing feature)")
+    udid = wait_for_second_data(ws, q['ECID'], 900, ser, logpath, label='2nd iOS')
+    if not udid:
+        die(f"the 2nd iOS did not come up on SSH - read the UART log: {logpath}")
     if not ws.state.get('provisioned'):
         a.ecid = q['ECID']; a.apply = True
         cmd_provision(a, ws)
@@ -1582,7 +1635,7 @@ def os2_resign(base):
     for d, s in os2_workspaces(base.ecid):
         if not s.get('ready'):
             continue
-        ws = OS2Workspace(base.ecid, find_profile(s['board'], s['build']))
+        ws = OS2Workspace(base.ecid, profile_or_die(s['board'], s['build']))
         for f in ('apticket.installed.der', 'rsep.img4'):
             shutil.copy2(base.p('out', f), ws.p('out', f))
         say(f"2nd iOS {s['build']}: re-signing its boot chain with the new APTicket ...")
@@ -1597,7 +1650,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--no-wait', action='store_true', help="don't wait for SSH after booting")
     sub = ap.add_subparsers(dest='cmd')
-    sub.add_parser('boot', help='boot 2nd Data (pwned DFU)').add_argument('--no-wait', action='store_true')
+    sub.add_parser('boot', help='boot 2nd Data (pwned DFU)').add_argument(
+        '--no-wait', action='store_true', default=argparse.SUPPRESS)
     s = sub.add_parser('install', help='first-time setup'); s.add_argument('--ipsw'); s.add_argument('--build')
     s.add_argument('--skip-precheck', action='store_true')
     s = sub.add_parser('remove', help='delete DataB + Preboot files'); s.add_argument('--ipsw')
@@ -1622,11 +1676,12 @@ def main():
     i = o.add_parser('install', help='stage another iOS 27.x (2nd Data must be running)')
     i.add_argument('--build'); i.add_argument('--ipsw'); i.add_argument('--ecid')
     i.add_argument('--skip-precheck', action='store_true')
-    o.add_parser('boot', help='boot the 2nd iOS (pwned DFU)').add_argument('--no-wait', action='store_true')
+    o.add_parser('boot', help='boot the 2nd iOS (pwned DFU)').add_argument(
+        '--no-wait', action='store_true', default=argparse.SUPPRESS)
     i = o.add_parser('provision', help='(re)apply userland fixes while the 2nd iOS runs'); i.add_argument('--ecid')
     i.add_argument('--apply', action='store_true')
     o.add_parser('remove', help='delete OS2System/OS2Data (2nd Data must be running)').add_argument('--ecid')
-    o.add_parser('status')
+    o.add_parser('status', help='show 2nd iOS workspaces')
     a = ap.parse_args()
     if getattr(a, 'ipsw', None):
         a.ipsw = clean_path(a.ipsw)
