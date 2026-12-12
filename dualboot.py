@@ -673,7 +673,7 @@ def cmd_parts(a):
     if not build:
         sel = load_selected() or {}
         build = sel.get('build') or die("no build given - pass --build <build> (dualboot.py versions)")
-    product = BOARD_PRODUCTS.get(board, [''])[0]
+    product = BOARD_PRODUCTS.get(board) or die(f"{board} is not a supported board ({BOARD_HELP})")
     url = a.ipsw
     if not url or not url.startswith(('http://', 'https://')):
         if a.ipsw:
