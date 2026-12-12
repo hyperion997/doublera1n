@@ -54,11 +54,13 @@ def workspaces_for(ecid):
         out.append((d, s))
     return out
 
-def installed_ws(q):
-    """Workspace of this phone that has a bootable 2nd Data build, or None."""
+def installed_ws(q, need_boot=True):
+    """Workspace of this phone that has a bootable 2nd Data build, or None. need_boot=False also accepts one
+    whose DataB exists but whose boot artifacts were not finished (a failed build_osb), so an update/remove
+    still recognizes it."""
     board = board_of(q)
     for d, s in reversed(workspaces_for(q['ECID'])):
-        if s.get('installed') and os.path.exists(os.path.join(d, 'build/osbjb/Kernelcache.img4')):
+        if s.get('installed') and (not need_boot or os.path.exists(os.path.join(d, 'build/osbjb/Kernelcache.img4'))):
             prof = find_profile(s.get('board', board), s['build'])
             if prof:
                 return Workspace(q['ECID'], prof)
@@ -858,19 +860,19 @@ def show_prior_setup_log(path, data):
 
 def setup_boot(ws, mode):
     """Boot the setup ramdisk and follow rdsetup on the UART and/or the USB relay. Returns the captured bytes."""
-    from setup_usb import Relay, enabled as relay_enabled, ramdisk_uses_relay
+    from setup_usb import Relay, ramdisk_uses_relay
     stamp = time.strftime('%Y%m%d-%H%M%S')
     logpath = ws.p('logs', f'setup-{mode}-{stamp}.log')
     ser = serial_source(logpath)
     logpath = uart_log(ser, logpath)
     relay_log = ws.p('logs', f'setup-{mode}-relay-{stamp}.log')
     relay = (Relay(ws.ecid, mode, relay_log)
-             if ramdisk_uses_relay(ws, mode, relay_enabled()) else None)
+             if ramdisk_uses_relay(ws, mode) else None)
     logs = f'{logpath}, {relay_log}' if relay else logpath
     if not ser.available() and relay is None:
         if os.environ.get('DUALBOOT_NO_UART') == '1':
-            die("DUALBOOT_NO_UART is set but the USB setup relay is disabled - unset OSB_NO_USB_RELAY "
-                "(or remove payload/setup/rdsetup_usbrelay) and rebuild the setup ramdisk")
+            die("DUALBOOT_NO_UART is set but this setup ramdisk has no USB relay - rebuild it with the relay "
+                "(unset OSB_NO_USB_RELAY, keep payload/setup/rdsetup_usbrelay, then rerun install)")
         die("no serial port and no USB setup relay - the setup result cannot be read.\n"
             "    Rebuild the setup ramdisk with the relay, or connect a UART / set DUALBOOT_SERIAL_LOG")
     if not ser.available():
@@ -1001,7 +1003,7 @@ def cmd_install(a):
     # stock iOS was updated (OTA): 2nd Data runs on the stock System volume, so it is rebuilt for the new build (profile,
     # kernel/iBoot/TXM patches, daemons, APTicket read again by rdsetup) while DataB is kept - rdsetup reuses an
     # existing DataB and skips the template copy. DEVELOPING: not device-tested yet.
-    prev = installed_ws(q)
+    prev = installed_ws(q, need_boot=False)
     prev = prev if prev and prev.profile['build'] != prof['build'] else None
     if prev:
         say(f"2nd Data is built for iOS {prev.profile['version']} ({prev.profile['build']}); the phone runs iOS "
@@ -1034,10 +1036,13 @@ def cmd_install(a):
         die(f"could not rebuild the APTicket from the device output ({d}) - run install again (DataB is kept)")
     open(ws.p('out/apticket.installed.der'), 'wb').write(tkt)
     say(f"installed APTicket: {d[:16]}... ({len(tkt)} bytes)")
-    ws.state['setup'] = time.strftime('%Y-%m-%d %H:%M:%S'); ws.save()
+    ws.state['setup'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    # DataB exists from here on: mark the workspace installed before building the boot artifacts, so a
+    # failed build can still be retried/updated/removed instead of looking like a fresh phone.
+    ws.state['installed'] = True
+    ws.save()
     say("build 2nd Data ...")
     ensure_daemons(ws); build_osb(ws)
-    ws.state['installed'] = True; ws.save()
     if prev:
         prev.state.update(installed=False, superseded_by=prof['build']); prev.save()
         os2_resign(ws)

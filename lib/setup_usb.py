@@ -39,18 +39,19 @@ def enabled():
     return os.path.isfile(os.path.join(common.PAYLOAD, 'setup', 'rdsetup_usbrelay'))
 
 
-def ramdisk_uses_relay(ws, mode, fallback=True):
+def ramdisk_uses_relay(ws, mode):
     """mk_setuprd.py records the ramdisk variant as e.g. 'usb <ecid>' or 'uart'.
 
-    Prefer that marker over the host's current payload: an older workspace can hold a ramdisk built before the
-    relay existed, and forwarding a port that nothing listens on would only add noise."""
+    The marker is authoritative: an older workspace can hold a ramdisk built before the relay existed, so a
+    missing marker must not start a forwarder nothing listens on (the setup then waits its full timeout with
+    no output). Missing means plain rdsetup."""
     if os.environ.get('OSB_NO_USB_RELAY') == '1':
         return False
     try:
         with open(ws.p('build', f'setuprd-{mode}.relay')) as f:
             return f.read().split()[0] == 'usb'
     except (OSError, IndexError):
-        return fallback
+        return False
 
 
 def _forward_command(serial):

@@ -109,15 +109,16 @@ class Marker(unittest.TestCase):
             os.makedirs(os.path.join(tmp, 'build'))
             with open(os.path.join(tmp, 'build', 'setuprd-install.relay'), 'w') as f:
                 f.write('uart\n')
-            self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=True))
+            self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install'))
             with open(os.path.join(tmp, 'build', 'setuprd-install.relay'), 'w') as f:
                 f.write('usb 0012313e11e3c02e\n')
-            self.assertTrue(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=False))
+            self.assertTrue(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install'))
 
-    def test_missing_marker_uses_the_fallback(self):
+    def test_missing_marker_does_not_start_a_relay(self):
+        # a ramdisk from an older tool has plain rdsetup: forwarding a port nothing listens on would hide
+        # the real failure behind the setup timeout
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertTrue(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=True))
-            self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=False))
+            self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install'))
 
     def test_opt_out_wins_even_on_a_relay_ramdisk(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +127,7 @@ class Marker(unittest.TestCase):
                 f.write('usb 0012313e11e3c02e\n')
             os.environ['OSB_NO_USB_RELAY'] = '1'
             try:
-                self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install', fallback=True))
+                self.assertFalse(setup_usb.ramdisk_uses_relay(self.Workspace(tmp), 'install'))
             finally:
                 del os.environ['OSB_NO_USB_RELAY']
 

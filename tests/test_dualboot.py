@@ -453,6 +453,24 @@ class StateFiles(unittest.TestCase):
                 self.assertEqual(dualboot.workspaces_for('0012313e11e3c02e'), [(d, {})])
 
 
+class InstalledWorkspace(unittest.TestCase):
+    def test_a_data_only_workspace_is_recognized_for_update_and_remove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, '0012313e11e3c02e-24B119')
+            os.makedirs(d)
+            common.save_state(os.path.join(d, 'state.json'),
+                              {'installed': True, 'board': 'j181ap', 'build': '24B119'})
+            prof = {'build': '24B119', 'board': 'j181ap', 'dir': tmp}
+            fake_ws = object()
+            q = {'ECID': '0012313e11e3c02e'}
+            with mock.patch.object(dualboot, 'WORKROOT', tmp), \
+                 mock.patch.object(dualboot, 'board_of', return_value='j181ap'), \
+                 mock.patch.object(dualboot, 'find_profile', return_value=prof), \
+                 mock.patch.object(dualboot, 'Workspace', return_value=fake_ws):
+                self.assertIsNone(dualboot.installed_ws(q))          # not bootable yet
+                self.assertIs(dualboot.installed_ws(q, need_boot=False), fake_ws)
+
+
 class NativeStream(unittest.TestCase):
     """native_stream pipes a tar from the image to the (local, here) receiving tar."""
 
