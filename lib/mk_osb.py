@@ -68,12 +68,13 @@ def main():
     print("  passthrough firmware, SEP, iBSS.raw copied")
     # System (static) trust cache sent as 'rtsc': otherwise iBoot's boot_kernel tries to load a 'trst' cache
     # itself, which fails in remote boot and clashes with an uploaded 'trst'. An uploaded rtsc makes iBoot skip
-    # that step.
-    tc = IM4P(open(osbcfg.ipsw('StaticTrustCache'), 'rb').read())
+    # that step. It must come from the phone's own build: OS B boots its stock System volume, and a borrowed
+    # signed chain (changed build) carries a trust cache without that System's binaries.
+    tc = IM4P(open(osbcfg.system('StaticTrustCache'), 'rb').read())
     tc.fourcc = 'rtsc'
     sign(tc, 'RestoreTrustCache.img4')
     if os.path.exists(os.path.join(OUT, 'StaticTrustCache.img4')): os.remove(os.path.join(OUT, 'StaticTrustCache.img4'))
-    print("  RestoreTrustCache.img4 = System static trust cache, fourcc rtsc")
+    print("  RestoreTrustCache.img4 = System static trust cache of the phone's build, fourcc rtsc")
     ibec = IM4P(open(osbcfg.ipsw('iBEC'), 'rb').read())
     raw = open(osbcfg.out('iBoot.osb.raw'), 'rb').read()
     ibec.payload = IM4PData(raw); ibec.payload.compress(Compression.LZFSE)

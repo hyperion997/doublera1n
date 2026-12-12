@@ -226,20 +226,51 @@ def irec_upload(path, desc=None):
         err = (r.stderr or r.stdout).strip() or err
     return False, err or 'neither pymobiledevice3 IRecv nor irecovery is available'
 
-def irec_command(cmd, may_disconnect=False):
+BOOT_COMMANDS = ('go', 'bootx', 'reboot', 'memboot')   # libirecovery's irecv_command_is_breq()
+
+def irec_command(cmd, may_disconnect=False, boot_args=None):
+    """Send one iBoot command. boot_args, when given, is set with `setenvnp boot-args` (falling back to
+    `setenv` on old iBoots) in the same IRecv session as a following `bootx`: the restore flow sends the
+    kernel, a zero-length DNLOAD, the boot-args, then bootx, and only that order lets iBoot start the
+    ramdisk kernel. Without `rd=md0 ... -restore` the kernel has no root device and panics instead."""
     try:
         from pymobiledevice3.irecv import IRecv
     except Exception:
         IRecv = None
     err = ''
     if IRecv is not None and not (IS_MACOS and shutil.which('irecovery')):
+        word = cmd.split()[0] if cmd.split() else ''
         try:
             with IRecv(timeout=0) as d:
-                d.send_command(cmd)
+                # iBoot takes go/bootx/reboot/memboot on bRequest 1 (as the irecovery CLI sends them);
+                # bRequest 0 stalls. The empty DNLOAD order differs: `go` takes it after the command
+                # (it starts the uploaded iBEC), while `bootx` takes it after the kernel upload and
+                # before the command (it finalises that upload). Sending it on the wrong side leaves
+                # iBoot at the Recovery prompt without starting the kernel.
+                if word == 'bootx':
+                    try:
+                        d.send_zero_length_download()
+                    except Exception:
+                        pass
+                    if boot_args:
+                        try:
+                            d.send_command(f'setenvnp boot-args {boot_args}')
+                        except Exception:
+                            d.send_command(f'setenv boot-args {boot_args}')
+                d.send_command(cmd, b_request=1 if word in BOOT_COMMANDS else 0)
+                if word == 'go':
+                    try:
+                        d.send_zero_length_download()
+                    except Exception:
+                        pass
             return True, ''
         except Exception as e:
             err = f'{type(e).__name__}: {e}'
-            if may_disconnect and ('timeout' in str(e).lower() or not dfu_or_recovery_on_usb()):
+            low = err.lower()
+            accepted = word in BOOT_COMMANDS and (
+                'libusb_error_pipe' in low or 'stalled' in low or
+                'timeout' in low or 'no device' in low)
+            if may_disconnect and (accepted or not dfu_or_recovery_on_usb()):
                 return True, ''
     if shutil.which('irecovery'):
         r = subprocess.run(['irecovery', '-c', cmd], capture_output=True, text=True)

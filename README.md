@@ -94,7 +94,22 @@ re-signed with `lib/codesign.py`, a pure-Python writer for the same ad-hoc signa
    ```
    No Scoop? Download the Windows binary from the [releases page](https://github.com/blacktop/ipsw/releases) and put it on `PATH`.
 4. Enable the **OpenSSH Client**: Settings > Apps > Optional features > Add a feature > OpenSSH Client. `ssh`, `scp` and `tar` must be on `PATH`.
-5. Install [libusb](https://libusb.info) and use [Zadig](https://zadig.akeo.ie) to bind the iPhone's **DFU** and **Recovery** USB devices to **WinUSB**. `pymobiledevice3` (IRecv) and usbliter8 need this. Leave the normal iOS mode on Apple's driver.
+5. Put the phone's **DFU** and **Recovery** USB interfaces on a plain WinUSB driver; libusb, `pymobiledevice3`
+   (IRecv) and usbliter8 cannot use Apple's filtered drivers. Leave normal iOS mode on Apple's driver.
+   - **DFU** (`05ac:1227`): use [Zadig](https://zadig.akeo.ie) (Options > List All Devices) and replace the
+     driver with **WinUSB**.
+   - **Recovery** (`05ac:1281`): Zadig does not list the composite parent. When the phone is in recovery
+     (*Apple Mobile Device (Recovery Mode)*), run [fili](https://github.com/PyLuke73/fili) as Administrator
+     and bind the parent (the entry with `-` in the IFACE column, no `&MI_`) to WinUSB:
+     ```
+     fili list
+     fili install --vid 05AC --pid 1281 --instance "USB\VID_05AC&PID_1281\..." --driver winusb --yes
+     ```
+     `fili list` must then show `05AC:1281  -  ...  WinUSB` (not `usbccgp`); `fili restore` undoes it.
+     If `install` stops with `!! no (healthy) Recovery device`, the phone is sitting in recovery: run this
+     command and start `install` again - it resumes from the running iBEC without another pwn. (If the failed
+     run had already uploaded firmware, iBoot has consumed it and the iBEC is not reusable: the next run
+     waits for a fresh pwned DFU.)
 6. Run `setup.cmd` (or `powershell -ExecutionPolicy Bypass -File .\setup.ps1`). It creates `.venv`, installs `pyimg4`, `pyusb`, `pymobiledevice3` and `pyserial`, and checks the prerequisites.
 
 ### Windows usage

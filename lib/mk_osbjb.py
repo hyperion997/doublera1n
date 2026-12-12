@@ -185,15 +185,15 @@ def main():
     rd = build_ramdisk()
     for n, path in CACHE_BINS.items(): hashes[n] = cdhash(path)
     for n, h in hashes.items(): print(f"  {n:9s} cdhash {h.hex()}")
-    # rtsc = System TC v2 + ours
-    tc = IM4P(open(osbcfg.ipsw('StaticTrustCache'), 'rb').read()).payload.output().data
+    # rtsc = System TC v2 + ours (the phone's own build: OS B runs its stock System volume)
+    tc = IM4P(open(osbcfg.system('StaticTrustCache'), 'rb').read()).payload.output().data
     ver, = struct.unpack_from('<I', tc, 0); n, = struct.unpack_from('<I', tc, 20); assert ver == 2 and len(tc) == 24 + 24 * n
     ents = [tc[24 + 24 * i:24 + 24 * (i + 1)] for i in range(n)]
     if osbcfg.OS2:              # 2nd iOS: its OS + App cryptex binaries (dyld shared cache, cryptex daemons)
         for key in ('Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache'):
-            if not osbcfg.has(key):
+            if not osbcfg.system_has(key):
                 print(f"  !! no {key} in this build - skipped"); continue
-            ctc = IM4P(open(osbcfg.ipsw(key), 'rb').read()).payload.output().data
+            ctc = IM4P(open(osbcfg.system(key), 'rb').read()).payload.output().data
             cv, = struct.unpack_from('<I', ctc, 0); cn, = struct.unpack_from('<I', ctc, 20)
             assert cv == 2 and len(ctc) == 24 + 24 * cn, f"{key}: unexpected trust cache format"
             add = [ctc[24 + 24 * i:24 + 24 * (i + 1)] for i in range(cn)]

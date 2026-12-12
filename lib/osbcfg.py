@@ -7,6 +7,8 @@ run by hand.
   OSB_WORK     build root            (default: lib/build)
   OSB_OUT      tickets, iBoot raws, ssh key, rsep (default: out/)
   OSB_IPSW     extracted IPSW dir     (default: $OSB_WORK/ipsw)
+  OSB_SYSTEM_IPSW  the phone's own build (default: $OSB_WORK/ipsw); its static trust cache and cryptex caches are
+               used even when OSB_IPSW is a different (still-signed) build the boot chain is borrowed from
   OSB_PROFILE  version profile dir    (default: resolver records in lib/osb, our own patches in patches/)
   OSB_BOARD    device class           (default: d421ap)
   OSB_TICKET   installed APTicket     (default: $OSB_OUT/apticket.installed.der)
@@ -20,6 +22,10 @@ JB = os.path.dirname(HERE)
 WORK = os.environ.get('OSB_WORK') or os.path.join(HERE, 'build')
 OUT = os.environ.get('OSB_OUT') or os.path.join(JB, 'out')
 IPSW = os.environ.get('OSB_IPSW') or os.path.join(WORK, 'ipsw')
+# The build the phone runs, i.e. the stock System volume OS B boots. When that build is no longer signed, OSB_IPSW
+# points at the signed build the boot chain is borrowed from; its kernel/iBoot/DT/firmware are used, but OS B still
+# runs the phone's own System (same static trust cache, same cryptexes), so those caches must come from here.
+SYSTEM_IPSW = os.environ.get('OSB_SYSTEM_IPSW') or os.path.join(WORK, 'ipsw')
 PROFILE = os.environ.get('OSB_PROFILE') or ''
 BOARD = os.environ.get('OSB_BOARD') or 'd421ap'
 TICKET = os.environ.get('OSB_TICKET') or os.path.join(OUT, 'apticket.installed.der')
@@ -71,8 +77,8 @@ _LEGACY = {  # 24B119 / d421ap names, used when the IPSW dir has no BuildManifes
     'RestoreSEP': 'Firmware/all_flash/sep-firmware.d421.RELEASE.im4p',
 }
 
-def _identity():
-    bm = os.path.join(IPSW, 'BuildManifest.plist')
+def _identity(root):
+    bm = os.path.join(root, 'BuildManifest.plist')
     if not os.path.exists(bm):
         return None
     m = plistlib.load(open(bm, 'rb'))
@@ -82,27 +88,43 @@ def _identity():
         raise SystemExit(f"!! BuildManifest has no identity for {BOARD}")
     return (erase or ids)[0]
 
-_ID = _identity()
+_ID = _identity(IPSW)
+_SYSTEM_ID = _ID if SYSTEM_IPSW == IPSW else _identity(SYSTEM_IPSW)
 
-def comp(key):
-    """IPSW-relative path of a BuildManifest component for this board."""
-    if _ID is None:
+def _comp(ident, key):
+    if ident is None:
         return _LEGACY[key]
-    p = _ID['Manifest'].get(key, {}).get('Info', {}).get('Path')
+    p = ident['Manifest'].get(key, {}).get('Info', {}).get('Path')
     if not p:
         raise SystemExit(f"!! BuildManifest identity for {BOARD} has no {key}")
     return p
+
+def comp(key):
+    """IPSW-relative path of a BuildManifest component for this board."""
+    return _comp(_ID, key)
+
+def _has(ident, key):
+    if ident is None:
+        return key in _LEGACY
+    return bool(ident['Manifest'].get(key, {}).get('Info', {}).get('Path'))
 
 def has_comp(key):
     """Whether this build's manifest carries `key` at all - e.g. some T8030/A13 builds ship no
     'Ap,TrustedExecutionMonitor', unlike the 27.x builds this tool was first written against. Legacy
     (hand-extracted, no BuildManifest.plist) trees are assumed to have every _LEGACY key."""
-    if _ID is None:
-        return key in _LEGACY
-    return bool(_ID['Manifest'].get(key, {}).get('Info', {}).get('Path'))
+    return _has(_ID, key)
 
 def ipsw(key):
     return os.path.join(IPSW, comp(key))
+
+def system_has(key):
+    """Like has(), for the phone's own build (SYSTEM_IPSW) instead of the boot chain's."""
+    return _has(_SYSTEM_ID, key)
+
+def system(key):
+    """Absolute path of a component of the phone's own build: its System trust cache and cryptex caches are
+    what OS B validates, even when the boot chain itself comes from a different, still-signed build."""
+    return os.path.join(SYSTEM_IPSW, _comp(_SYSTEM_ID, key))
 
 # firmware the bootx chains pass through (restore order; RestoreLogo skipped): (manifest key, img4 name, fourcc)
 FIRMWARE_KEYS = [

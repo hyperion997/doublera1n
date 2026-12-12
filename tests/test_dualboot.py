@@ -252,5 +252,98 @@ class NativeStream(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(dest, 'private')))
 
 
+class IRecCommand(unittest.TestCase):
+    """The Windows/libusb path sends iBoot boot commands on bRequest 1, as the irecovery CLI does."""
+
+    @staticmethod
+    def fake(calls, error=None, fail_on=None):
+        class FakeIRecv:
+            def __init__(self, timeout=0):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def send_command(self, cmd, b_request=0):
+                calls.append((cmd, b_request))
+                if error is not None and (fail_on is None or cmd.startswith(fail_on)):
+                    raise error
+
+            def send_zero_length_download(self):
+                calls.append(('zero-length', None))
+
+        return FakeIRecv
+
+    def command(self, cmd, calls, error=None, may_disconnect=False, boot_args=None, fail_on=None):
+        import common
+        with mock.patch.object(common, 'IS_MACOS', False), \
+             mock.patch.object(common.shutil, 'which', return_value=None), \
+             mock.patch.object(common, 'dfu_or_recovery_on_usb', return_value=True), \
+             mock.patch('pymobiledevice3.irecv.IRecv', self.fake(calls, error, fail_on)):
+            return common.irec_command(cmd, may_disconnect=may_disconnect, boot_args=boot_args)
+
+    def test_go_uses_brequest_1_then_empty_download(self):
+        calls = []
+        ok, err = self.command('go', calls)
+        self.assertTrue(ok, err)
+        self.assertEqual(calls, [('go', 1), ('zero-length', None)])
+
+    def test_bootx_sends_empty_download_before_the_command(self):
+        calls = []
+        ok, err = self.command('bootx', calls)
+        self.assertTrue(ok, err)
+        self.assertEqual(calls, [('zero-length', None), ('bootx', 1)])
+
+    def test_bootx_sets_restore_boot_args_after_the_empty_download(self):
+        calls = []
+        args = 'rd=md0 nand-enable-reformat=1 -progress -restore'
+        ok, err = self.command('bootx', calls, boot_args=args)
+        self.assertTrue(ok, err)
+        self.assertEqual(calls, [('zero-length', None), (f'setenvnp boot-args {args}', 0),
+                                 ('bootx', 1)])
+
+    def test_bootx_falls_back_to_setenv_when_setenvnp_is_unknown(self):
+        calls = []
+        args = 'rd=md0 nand-enable-reformat=1 -progress -restore'
+        ok, err = self.command('bootx', calls, OSError('LIBUSB_ERROR_PIPE'), boot_args=args,
+                               fail_on='setenvnp')
+        self.assertTrue(ok, err)
+        self.assertEqual(calls, [('zero-length', None), (f'setenvnp boot-args {args}', 0),
+                                 (f'setenv boot-args {args}', 0), ('bootx', 1)])
+
+    def test_other_commands_use_brequest_0(self):
+        calls = []
+        ok, err = self.command('firmware', calls)
+        self.assertTrue(ok, err)
+        self.assertEqual(calls, [('firmware', 0)])
+
+    def test_a_stalled_boot_command_that_reset_usb_is_accepted(self):
+        calls = []
+        ok, err = self.command('go', calls, OSError('LIBUSB_ERROR_PIPE (the device stalled the request)'),
+                               may_disconnect=True)
+        self.assertTrue(ok, err)
+
+    def test_a_stalled_firmware_command_is_a_failure(self):
+        calls = []
+        ok, err = self.command('firmware', calls, OSError('LIBUSB_ERROR_PIPE (the device stalled the request)'),
+                               may_disconnect=True)
+        self.assertFalse(ok)
+        self.assertIn('LIBUSB_ERROR_PIPE', err)
+
+
+class CurrentDevice(unittest.TestCase):
+    def test_a_brief_usb_gap_does_not_fall_back_to_waiting_for_dfu(self):
+        q = {'MODE': 'Recovery', 'NONC': 'ab', 'ECID': '0x1'}
+        with mock.patch.object(dualboot, 'irec_query', side_effect=[None, None, q]), \
+             mock.patch.object(dualboot.time, 'sleep'), \
+             mock.patch.object(dualboot, 'wait_dfu', side_effect=AssertionError('waited for DFU')):
+            got, resume = dualboot.current_device()
+        self.assertEqual(got, q)
+        self.assertTrue(resume)
+
+
 if __name__ == '__main__':
     unittest.main()

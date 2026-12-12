@@ -64,12 +64,18 @@ def installed_ws(q):
     return None
 
 def current_device(allow_ibec=True):
-    """irecovery view of the phone: pwned DFU, or (allow_ibec) our iBEC already running from an earlier try."""
-    q = irec_query()
-    if q and q.get('MODE') == 'DFU' and 'usbliter8' in q.get('PWND', ''):
-        return q, False
-    if allow_ibec and q and q.get('MODE') == 'Recovery' and 'NONC' in q and 'PWND' not in q:
-        return q, True
+    """irecovery view of the phone: pwned DFU, or (allow_ibec) our iBEC already running from an earlier try.
+    A device that is re-enumerating can miss the first query, so keep looking briefly before waiting for DFU."""
+    end = time.time() + 5
+    while True:
+        q = irec_query()
+        if q and q.get('MODE') == 'DFU' and 'usbliter8' in q.get('PWND', ''):
+            return q, False
+        if allow_ibec and q and q.get('MODE') == 'Recovery' and 'NONC' in q and 'PWND' not in q:
+            return q, True
+        if time.time() >= end:
+            break
+        time.sleep(0.5)
     return wait_dfu(pwned=True), False
 
 def uart_log(ser, fallback):
@@ -89,6 +95,10 @@ def open_uart(ws, label):
         warn(f"UART log not available ({e}) - waiting for SSH only")
         ser = None
     return ser, (uart_log(ser, logpath) if ser else logpath)
+
+def chain_needs_pwn(ws, kind):
+    """True when the last chain run already sent firmware, so the iBEC it left cannot be resumed (dirty state)."""
+    return os.path.exists(ws.p('build', kind, '.needs-pwn'))
 
 def run_boot_chain(ws, args=(), ser=None):
     """Run lib/boot_chain.py while draining the UART, keeping a timestamped copy of its output next to the
@@ -163,6 +173,9 @@ def cmd_boot(a):
                 "    natively; the stock rootfs is extracted from the IPSW.")
         die("2nd Data is not installed for this iPhone (no workspace in ~/dualboot-work).\n"
             "    -> run: ./dualboot.py install")
+    if resume and chain_needs_pwn(ws, 'osbjb'):
+        say("the last boot chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
+        q = wait_dfu(pwned=True); resume = False
     say(f"iPhone ECID {q['ECID']}  board {ws.profile['board']}  iOS {ws.profile['version']} ({ws.profile['build']})")
     sel = load_selected()
     if sel.get('board') == ws.profile['board'] and sel.get('build') and sel['build'] != ws.profile['build']:
@@ -254,8 +267,13 @@ def cmd_ssh(a):
 def build_osb(ws):
     if any(not os.path.exists(ws.p('build/daemons', n)) for n in DAEMON_FILES):
         ensure_daemons(ws)          # a failed preflight must not leave mk_osbjb with missing daemons
-    ws.py('mk_osb.py', capture=True)
-    r = ws.py('mk_osbjb.py', capture=True)
+    # The chain may come from a different (still-signed) build, but OS B boots this phone's stock System volume:
+    # keep its trust caches on the profile build so a borrowed chain cannot drop the System's CDHashes.
+    extra = {'OSB_SYSTEM_IPSW': ws.p('build/ipsw')}
+    if ws.state.get('chain_ipsw'):
+        extra['OSB_IPSW'] = ws.state['chain_ipsw']
+    ws.py('mk_osb.py', capture=True, extra_env=extra)
+    r = ws.py('mk_osbjb.py', capture=True, extra_env=extra)
     for l in r.stdout.strip().splitlines()[-4:]:
         print('    ' + l)
 
@@ -656,24 +674,62 @@ def _prepare_rootfs_native(ws, ipsw, dmg=None):
     ws.save()
     say("rootfs: done (system apps stream from the image during provisioning)")
 
+def ticket_matches_device(path, q):
+    """True when the cached IM4M was personalised for the nonces the phone reports right now. A ticket from
+    an earlier boot (or copied from another machine's workspace) makes iBoot reject the setup chain at bootx."""
+    if not q or 'NONC' not in q or 'SNON' not in q:
+        return False
+    try:
+        from pyimg4 import IM4M
+        m = IM4M(open(path, 'rb').read())
+        return (m.apnonce.hex() == q['NONC'].lower().removeprefix('0x') and
+                m.sepnonce.hex() == q['SNON'].lower().removeprefix('0x') and
+                m.ecid == int(q['ECID'], 16))
+    except Exception:
+        return False
+
 def prepare_tickets(ws):
-    """TSS-personalised IM4M (for the setup chain and the SEP image) + rsep.img4. Needs the phone in (pwned) DFU."""
-    if os.path.exists(ws.p('out/apticket.im4m')) and os.path.exists(ws.p('out/rsep.img4')):
-        return
-    manifest = ws.p('build/ipsw/BuildManifest.plist')
-    sep = glob.glob(ws.p('build/ipsw/Firmware/all_flash/sep-firmware.*.RELEASE.im4p'))
+    """TSS-personalised IM4M (for the setup chain and the SEP image) + rsep.img4. Needs the phone in (pwned) DFU.
+
+    When the profile's build is no longer signed, the whole boot chain (iBoot, kernel, DT, SEP, firmware and the
+    restore ramdisk) is borrowed from the newest signed build, so the ticket's image digests all match. The
+    profile's rootfs stays the stock one: the setup ramdisk and its SYSBUILD check are unchanged."""
     import precheck
+    import plistlib
     product = ws.profile['product_types'][0]
     me = precheck.apple_build(product, ws.profile['build'])
+    manifest = ws.p('build/ipsw/BuildManifest.plist')
+    sep = glob.glob(ws.p('build/ipsw/Firmware/all_flash/sep-firmware.*.RELEASE.im4p'))
+    chain_ipsw = None
+    chain_build = ws.profile['build']
     if me is not None and not me['signed']:
-        # The patched iBoot does not verify AP images: borrow the newest signed build's ticket (and its SEP image,
-        # so ticket and SEP digest match) for the setup chain. OS B later uses the ticket installed on the phone.
+        # The patched iBoot does not verify AP images, but the SEP bootrom does: send the signed build's SEP with its
+        # own ticket, and the rest of the chain from the same build so bootx does not mix manifest versions.
         latest = precheck.latest_signed(product) or die(f"Apple signs no iOS build for {product} right now")
-        say(f"iOS {ws.profile['version']} is no longer signed: using the APTicket of iOS {latest['version']} "
-            f"({latest['build']}) for the setup chain")
-        d = precheck.fetch_parts(latest['url'], latest['build'], ws.profile['board'], ['RestoreSEP'])
+        say(f"iOS {ws.profile['version']} is no longer signed: using the APTicket and the signed boot chain of "
+            f"iOS {latest['version']} ({latest['build']}) for the setup chain")
+        # first fetch the manifest alone, then every boot component this board actually has
+        d = precheck.fetch_parts(latest['url'], latest['build'], ws.profile['board'], [])
+        man = os.path.join(d, 'BuildManifest.plist')
+        m = plistlib.load(open(man, 'rb'))
+        ident = [b for b in m['BuildIdentities'] if b['Info'].get('DeviceClass', '').lower() == ws.profile['board']
+                 and b['Info'].get('RestoreBehavior') == 'Erase'][0]
+        fw = [k for k in ('ANE', 'AOP', 'AVE', 'Ap,SecurePageTableMonitor', 'Ap,TrustedExecutionMonitor', 'GFX',
+                          'ISP', 'PMP', 'StaticTrustCache', 'SIO', 'WCHFirmwareUpdater') if k in ident['Manifest']]
+        want = ['iBSS', 'iBEC', 'KernelCache', 'DeviceTree', 'RestoreSEP', 'RestoreRamDisk', 'RestoreTrustCache'] + fw
+        d = precheck.fetch_parts(latest['url'], latest['build'], ws.profile['board'],
+                                 [k for k in dict.fromkeys(want) if k in ident['Manifest']])
         manifest = os.path.join(d, 'BuildManifest.plist')
         sep = glob.glob(os.path.join(d, 'Firmware/all_flash/sep-firmware.*.RELEASE.im4p'))
+        chain_ipsw = d
+        chain_build = latest['build']
+    if ws.state.get('chain_build') != chain_build or ws.state.get('chain_ipsw') != chain_ipsw:
+        ws.state['chain_build'] = chain_build
+        ws.state['chain_ipsw'] = chain_ipsw
+        ws.save()
+    if (os.path.exists(ws.p('out/apticket.im4m')) and os.path.exists(ws.p('out/rsep.img4')) and
+            ticket_matches_device(ws.p('out/apticket.im4m'), irec_query())):
+        return
     say("TSS: requesting an APTicket for this phone from Apple ...")
     r = run(sys.executable, os.path.join(LIB, 'get_apticket.py'), manifest,
             ws.p('out/apticket.im4m'), '--board', ws.profile['board'], check=False, capture=True)
@@ -684,29 +740,63 @@ def prepare_tickets(ws):
     run(sys.executable, os.path.join(LIB, 'mkimg4.py'), sep[0], ws.p('out/apticket.im4m'), ws.p('out/rsep.img4'),
         '--tag', 'rsep', capture=True)
 
+def chain_ipsw(ws):
+    """The IPSW tree the boot chain is built from: the signed build's parts when the profile is unsigned."""
+    return ws.state.get('chain_ipsw') or ws.p('build/ipsw')
+
 def prepare_iboot(ws):
     from pyimg4 import IM4P
     import plistlib
-    m = plistlib.load(open(ws.p('build/ipsw/BuildManifest.plist'), 'rb'))
+    ipsw = chain_ipsw(ws)
+    m = plistlib.load(open(os.path.join(ipsw, 'BuildManifest.plist'), 'rb'))
     ident = [b for b in m['BuildIdentities'] if b['Info'].get('DeviceClass', '').lower() == ws.profile['board']
              and b['Info'].get('RestoreBehavior') == 'Erase'][0]
+    # cache marker: a borrowed chain (24B156) must not reuse the profile build's (24B119) patched iBoots
+    marker = ws.p('out/iBoot.chain-build')
+    want = ws.state.get('chain_build') or ws.profile['build']
+    force = not (os.path.exists(marker) and open(marker).read().strip() == want)
+    if force:
+        for out in ('iBoot.min.raw', 'iBoot.osb.raw'):
+            try:
+                os.remove(ws.p('out', out))
+            except FileNotFoundError:
+                pass
     for key, out, args in (('iBSS', 'iBoot.min.raw', 'rd=md0 -v wdt=-1 serial=3 debug=0x2014e'),
                            ('iBEC', 'iBoot.osb.raw', '-v serial=3 debug=0x2014e launchd_unsecure_cache=1 wdt=-1')):
         if os.path.exists(ws.p('out', out)):
             continue
-        p = IM4P(open(ws.p('build/ipsw', ident['Manifest'][key]['Info']['Path']), 'rb').read())
+        p = IM4P(open(os.path.join(ipsw, ident['Manifest'][key]['Info']['Path']), 'rb').read())
         try:
             p.payload.decompress()
         except Exception:
             pass
         raw = ws.p('build', key + '.stock.raw'); open(raw, 'wb').write(p.payload.output().data)
-        run(sys.executable, os.path.join(LIB, 'patch_iboot.py'), '--no-fsboot', f'--boot-args={args}', raw,
-            ws.p('out', out), capture=True)
+        # --no-autoboot mirrors the restore flow's `setenv auto-boot false`: without it iBoot can leave
+        # the recovery prompt by itself (back to the NAND) while the host is still uploading the chain.
+        run(sys.executable, os.path.join(LIB, 'patch_iboot.py'), '--no-fsboot', '--no-autoboot',
+            f'--boot-args={args}', raw, ws.p('out', out), capture=True)
+    open(marker, 'w').write(want)
 
 def build_setup_chain(ws, mode):
-    ws.py('mk_setuprd.py', mode, capture=True, extra_env={'OSB_SETUP_ECID': ws.ecid})
-    ws.py('mk_chain.py', mode, capture=True)
-    ws.py('mk_kernel.py', capture=True)     # after mk_chain: replaces its stock kernel/TXM with the patched ones
+    extra = {'OSB_IPSW': ws.state['chain_ipsw']} if ws.state.get('chain_ipsw') else {}
+    ws.py('mk_setuprd.py', mode, capture=True, extra_env={'OSB_SETUP_ECID': ws.ecid, **extra})
+    ws.py('mk_chain.py', mode, capture=True, extra_env=extra)
+    ws.py('mk_kernel.py', capture=True, extra_env=extra)   # after mk_chain: replaces its stock kernel/TXM with the patched ones
+
+def show_prior_setup_log(path, data):
+    """Print the setup log saved by an earlier run under a clear separator, and keep a copy on the host."""
+    from setup_usb import prior_lines
+    say("the setup ramdisk kept the log of the previous setup run; it is shown below and is not part of this run:")
+    for line in prior_lines(data):
+        print(f"     | {line}", flush=True)
+    try:
+        with open(path, 'wb') as f:
+            f.write(data)
+    except OSError as exc:
+        warn(f"cannot save the previous setup log: {exc}")
+        print("     | end of previous log", flush=True)
+        return
+    print(f"     | end of previous log (copy: {path})", flush=True)
 
 def setup_boot(ws, mode):
     """Boot the setup ramdisk and follow rdsetup on the UART and/or the USB relay. Returns the captured bytes."""
@@ -722,8 +812,13 @@ def setup_boot(ws, mode):
     if not isinstance(ser, SerialFileTail) and not ser.available() and relay is None:
         die("no serial port of the pwned-DFU board (/dev/cu.usbmodem*) - needed to read the setup result.\n"
             "    (if another program owns the UART: DUALBOOT_SERIAL_LOG=<its log file>)")
-    say("boot setup ramdisk ...")
-    r, chainlog = run_boot_chain(ws, (), ser)
+    q = irec_query() or {}
+    resume = q.get('MODE') == 'Recovery' and 'NONC' in q and 'PWND' not in q
+    if resume and chain_needs_pwn(ws, 'chain'):
+        say("the last setup chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
+        wait_dfu(pwned=True); resume = False
+    say("boot setup ramdisk ..." + (" (iBEC already running - continuing from the firmware stage)" if resume else ""))
+    r, chainlog = run_boot_chain(ws, ('--resume',) if resume else (), ser)
     if r:
         if relay:
             relay.close()
@@ -752,11 +847,18 @@ def setup_boot(ws, mode):
                 print(f"    {line[:150]}", flush=True)
 
     hit = None
+    prior_path = ws.p('logs', f'setup-{mode}-prior-{stamp}.log')
+    prior_shown = False
     try:
         while time.time() - t0 < timeout:
             feed(ser.pump(0.5))
             if relay:
                 new = relay.poll()
+                if relay.prior and not prior_shown:
+                    # shown separately and never appended to ser.buf: its SETUP DONE belongs to an earlier run
+                    prior_shown = True
+                    show_prior_setup_log(prior_path, relay.prior)
+                    logs = f'{logs}, {prior_path}'
                 if new:
                     ser.buf += new             # one combined buffer for ticket/result parsing
                     feed(new)
@@ -813,7 +915,7 @@ def cmd_install(a):
             say(f"pre-check iOS {sel.get('version', '')} ({sel['build']}) before touching the phone ...")
             if not run_precheck(sel.get('board') or pick_board(), sel['build'], sel.get('ipsw') or None):
                 die("pre-check failed - nothing was done on the phone (use --skip-precheck to override)")
-    q = wait_dfu(pwned=True)
+    q, _ = current_device()     # pwned DFU, or the iBEC a failed earlier attempt left running
     board = board_of(q) or die(f"unsupported device CPID {q.get('CPID')} BDID {q.get('BDID')}")
     sel = load_selected()
     sel = sel if sel.get('board', board) == board else {}
@@ -856,7 +958,7 @@ def cmd_install(a):
     prepare_tickets(ws)
     prepare_iboot(ws)
     say("build setup chain ..."); build_setup_chain(ws, 'install')
-    q = wait_dfu(pwned=True)
+    current_device()        # pwned DFU, or the iBEC a failed earlier attempt left running (setup_boot resumes)
     buf = setup_boot(ws, 'install')
     import re
     m = re.search(rb'SYSBUILD (\S+) SYSVER (\S+)', buf)
@@ -1414,6 +1516,9 @@ def cmd_os2_boot(a):
     check_windows_dfu()
     q, resume = current_device()
     ws = os2_ws(q['ECID'])
+    if resume and chain_needs_pwn(ws, 'osbjb'):
+        say("the last boot chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
+        q = wait_dfu(pwned=True); resume = False
     say(f"Boot the 2nd iOS {ws.profile['version']} ({ws.profile['build']}) from {ws.state.get('sysdev')} "
         "[developing feature]" + (" (iBEC already running)" if resume else ""))
     r = run(sys.executable, os.path.join(LIB, 'boot_chain.py'), '--osbjb', *(['--resume'] if resume else []),

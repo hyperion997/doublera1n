@@ -79,6 +79,22 @@ def read_snapshot(port=LOCAL_PORT):
         return (data[:old_len] or None, data[old_len:])
 
 
+def prior_lines(data, limit=200):
+    """Printable lines of a saved setup log (written by an earlier run).
+
+    Kept separate from the live transcript: the caller prints these under its own header and never feeds
+    them to the current boot buffer, so a stale 'SETUP DONE' cannot end this run's wait early.  The raw
+    TKT hex dump is not in the saved file, but drop any that appear so a saved transcript can never be
+    mistaken for the live one."""
+    lines = []
+    for raw in data.decode('latin1').replace('\r', '').splitlines():
+        line = raw.rstrip()
+        if not line.strip() or line.startswith('TKT '):
+            continue
+        lines.append(line[:400])
+    return lines[-limit:]
+
+
 class Relay:
     """One forwarder process plus incremental polling of the relay's snapshot."""
 

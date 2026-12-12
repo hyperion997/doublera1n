@@ -79,6 +79,23 @@ class Snapshot(unittest.TestCase):
             relay.thread.join(5)
 
 
+class PriorLog(unittest.TestCase):
+    def test_drops_the_ticket_dump_and_blank_lines(self):
+        data = b'install\n\nTKT 00000 abcd 12345678\nTICKET END abcd\nSETUP DONE\n'
+        self.assertEqual(setup_usb.prior_lines(data),
+                         ['install', 'TICKET END abcd', 'SETUP DONE'])
+
+    def test_keeps_only_the_last_lines(self):
+        data = b'\n'.join(b'line %d' % i for i in range(10))
+        self.assertEqual(setup_usb.prior_lines(data, limit=3), ['line 7', 'line 8', 'line 9'])
+
+    def test_normalizes_crlf_and_caps_a_very_long_line(self):
+        data = b'one\r\ntwo\r\n' + b'x' * 500
+        lines = setup_usb.prior_lines(data)
+        self.assertEqual(lines[:2], ['one', 'two'])
+        self.assertEqual(len(lines[2]), 400)
+
+
 class Marker(unittest.TestCase):
     class Workspace(object):
         def __init__(self, root):

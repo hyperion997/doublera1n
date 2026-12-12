@@ -15,13 +15,23 @@ OSB = '--osb' in sys.argv or OSBJB
 RESUME = '--resume' in sys.argv   # OS B normal boot instead of the setup ramdisk
 C = osbcfg.work('osbjb' if OSBJB else 'osb' if OSB else 'chain')
 CTL = os.environ.get('USBLITER8CTL') or os.path.join(JB, 'tools/usbliter8ctl')
-FIRMWARE = [('ANE.img4', 0), ('WCH.img4', 0), ('PMP.img4', 0), ('AOP.img4', 0), ('AVE.img4', 1),
-            ('GFX.img4', 0), ('ISP.img4', 1), ('SIO.img4', 0),
-            ('RestoreTrustCache.img4', 0), ('TXM.img4', 0), ('SPTM.img4', 3)]
+# Once firmware has been sent, the iBEC holds state a second run must not reuse: a resume there re-uploads
+# firmware over a device that already loaded it (the USB stack drops) and bootx cannot start the kernel.
+# The marker is written before the first firmware upload and cleared only when bootx takes.
+NEEDS_PWN = os.path.join(C, '.needs-pwn')
+# Manifest order of the components flagged IsLoadedByiBoot (what the restore flow sends, in that order).
+# SPTM before TXM matters: the secure page table monitor comes up first.
+FIRMWARE = [('ANE.img4', 0), ('AOP.img4', 0), ('AVE.img4', 1), ('SPTM.img4', 3), ('TXM.img4', 0),
+            ('GFX.img4', 0), ('ISP.img4', 1), ('PMP.img4', 0), ('RestoreTrustCache.img4', 0),
+            ('SIO.img4', 0), ('WCH.img4', 0)]
 OPTIONAL = {'WCH.img4',              # wireless-charging firmware: iPads have none
             'TXM.img4', 'SPTM.img4'} # Trusted Execution / Secure Page Table Monitor: some T8030/A13 builds
                                      # ship neither (mk_kernel.py / mk_osb.py then never create the file)
-if OSB: FIRMWARE = [f for f in FIRMWARE if f[0] != 'StaticTrustCache.img4']   # System TC sent as rtsc (mk_osb.py)
+# OS B's System trust cache is built as RestoreTrustCache.img4 (fourcc rtsc) by mk_osb.py, so FIRMWARE above
+# already has the right trusted-cache image in both modes.
+# What MobileDevice/pymobiledevice3 set before bootx for a restore ramdisk. rd=md0 is the ramdisk root
+# device; without it the kernel panics for lack of a root device, and -restore is needed by seputil.
+RESTORE_BOOT_ARGS = 'rd=md0 nand-enable-reformat=1 -progress -restore'
 
 TARGET_ECID = None                  # set from the pwned-DFU identity in main(); guards the iBSS->iBEC handoff
 
@@ -52,6 +62,41 @@ def gone(timeout=15):
         time.sleep(0.3)
     return False
 
+def getenv(name, timeout=5000):
+    """An iBoot environment variable, or None when the command is rejected (iBSS knows fewer variables)."""
+    d = recovery()
+    try:
+        d.ctrl_transfer(0x40, 0, 0, 0, f'getenv {name}'.encode() + b'\0', timeout)
+        reply = d.ctrl_transfer(0xC0, 0, 0, 0, 255, timeout)
+        return bytes(reply).split(b'\0')[0]
+    except usb.core.USBError:
+        return None
+    finally:
+        usb.util.dispose_resources(d)
+
+def ibec_up():
+    """iBEC sets ramdisk-size; iBSS rejects the same getenv. Tells the two recovery stages apart."""
+    return bool(getenv('ramdisk-size'))
+
+def show_env(names):
+    """print iBoot's own view of a failed bootx (the boot-breadcrumbs value is the failure code)"""
+    for name in names:
+        v = getenv(name)
+        if v is None:
+            print(f"   {name} = <rejected>", flush=True)
+            continue
+        text = ''.join(chr(c) if 32 <= c < 127 else f'\\x{c:02x}' for c in v)
+        print(f"   {name} = {text[:160]}", flush=True)
+
+def wait_ibec(timeout=20):
+    """iBEC answers getenv ramdisk-size; wait for it instead of trusting a fixed sleep after `go`."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if ibec_up():
+            return True
+        time.sleep(2)
+    return False
+
 def upload(name):
     path = os.path.join(C, name)
     for attempt in range(4):
@@ -78,35 +123,18 @@ def send(name, c, pause=0):
     upload(name); cmd(c)
     if pause: time.sleep(pause)
 
-def main():
-    global TARGET_ECID
-    q = common.irec_query() or {}
-    try:
-        ecid = str(q.get('ECID', '')).strip().lower().replace('0x', '')
-        TARGET_ECID = int(ecid, 16) if ecid else None
-    except ValueError:
-        TARGET_ECID = None
-    if RESUME:                           # iBEC already up (an earlier run died after [2]): continue from firmware
-        if 'NONC' not in q or 'PWND' in q: sys.exit("--resume needs the device sitting in iBEC")
-        print("[resume] iBEC already up - skipping [1]/[2]", flush=True)
-        return stages_from_firmware()
-    if q.get('MODE') != 'DFU' or 'usbliter8' not in q.get('PWND', ''): sys.exit("device not in pwned DFU")
-    print("[1] iBSS (raw)", flush=True)
-    # this interpreter (.venv), not `python3` from PATH: setup.sh installs pyusb only into .venv, and a PATH
-    # python3 without it dies on `import usb` before sending anything
-    r = subprocess.run([sys.executable, CTL, 'boot', os.path.join(C, 'iBSS.raw')], capture_output=True, text=True)
-    # its last request may fail while iBSS takes USB over: shown only if no Recovery device follows
-    recovery(hint=f"usbliter8ctl exit {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}" if r.returncode else '')
-    time.sleep(3)
+def send_ibec():
     print("[2] iBEC + go", flush=True)
     upload('iBEC.img4')
-
     ok, err = common.irec_command('go', may_disconnect=True)
     if not ok:
         print(f"   go: {err}", flush=True)
     time.sleep(2)
     print(f"   iBSS left USB: {gone()}", flush=True)
-    recovery(60); time.sleep(2)
+    recovery(60)
+    if not wait_ibec():
+        sys.exit("!! iBEC did not answer getenv ramdisk-size - the go/firmware handoff failed\n"
+                 "   put the phone back into pwned DFU and retry")
     print("   iBEC is up", flush=True)
     # bring the display up in iBEC so the kernel gets a framebuffer and -v is visible
     d = recovery()
@@ -116,9 +144,43 @@ def main():
         print(f"   bgcolor rejected ({e}) - continuing", flush=True)
     finally:
         usb.util.dispose_resources(d)
+
+def main():
+    global TARGET_ECID
+    q = common.irec_query() or {}
+    try:
+        ecid = str(q.get('ECID', '')).strip().lower().replace('0x', '')
+        TARGET_ECID = int(ecid, 16) if ecid else None
+    except ValueError:
+        TARGET_ECID = None
+    if RESUME:                           # an earlier run died before bootx: continue from the recovery stage
+        if 'NONC' not in q or 'PWND' in q: sys.exit("--resume needs the device sitting in iBSS/iBEC recovery")
+        if os.path.exists(NEEDS_PWN):
+            sys.exit("!! the previous chain already sent firmware - this iBEC is not reusable.\n"
+                     "   Put the phone back into pwned DFU and run again.")
+        if ibec_up():
+            print("[resume] iBEC already up - skipping [1]/[2]", flush=True)
+        else:
+            print("[resume] only iBSS is up - sending iBEC again", flush=True)
+            send_ibec()
+        return stages_from_firmware()
+    if q.get('MODE') != 'DFU' or 'usbliter8' not in q.get('PWND', ''): sys.exit("device not in pwned DFU")
+    try:
+        os.remove(NEEDS_PWN)             # a fresh pwned-DFU boot starts a clean iBSS/iBEC
+    except FileNotFoundError:
+        pass
+    print("[1] iBSS (raw)", flush=True)
+    # this interpreter (.venv), not `python3` from PATH: setup.sh installs pyusb only into .venv, and a PATH
+    # python3 without it dies on `import usb` before sending anything
+    r = subprocess.run([sys.executable, CTL, 'boot', os.path.join(C, 'iBSS.raw')], capture_output=True, text=True)
+    # its last request may fail while iBSS takes USB over: shown only if no Recovery device follows
+    recovery(hint=f"usbliter8ctl exit {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}" if r.returncode else '')
+    time.sleep(3)
+    send_ibec()
     stages_from_firmware()
 
 def stages_from_firmware():
+    open(NEEDS_PWN, 'w').write('firmware sent\n')   # this iBEC is no longer reusable by --resume
     print("[3] firmware", flush=True)
     for name, pause in FIRMWARE:
         if name in OPTIONAL and not os.path.exists(os.path.join(C, name)):
@@ -135,8 +197,13 @@ def stages_from_firmware():
     send('SEP.img4', 'rsepfirmware')
     print(" - Kernelcache.img4", flush=True); upload('Kernelcache.img4')
     print("[6] bootx", flush=True)
+    # Restore ramdisks need the same boot-args MobileDevice uses. The OS B chain bakes its args into
+    # iBoot.osb.raw instead, so it must not have restore args forced on it here.
+    boot_args = None if OSB else RESTORE_BOOT_ARGS
+    if boot_args:
+        print(f"   boot-args {boot_args}", flush=True)
     usb.util.dispose_resources(recovery(10))
-    ok, err = common.irec_command('bootx', may_disconnect=True)
+    ok, err = common.irec_command('bootx', may_disconnect=True, boot_args=boot_args)
     if not ok:
         print(f"   bootx: {err}", flush=True)
     time.sleep(10)
@@ -147,7 +214,17 @@ def stages_from_firmware():
         except (ValueError, usb.core.USBError):
             back = False
         usb.util.dispose_resources(d)
-        if back: sys.exit("!! bootx returned to the Recovery prompt - iBoot rejected the boot (see UART hash lines)")
+        if back:
+            print("   iBoot is back at the Recovery prompt - environment after bootx:", flush=True)
+            show_env(('boot-breadcrumbs', 'boot-args', 'tc-path', 'loadaddr', 'filesize',
+                      'ramdisk-size', 'build-version', 'panic'))
+            q = common.irec_query() or {}
+            sys.exit("!! bootx returned to the Recovery prompt "
+                     f"(NONC {str(q.get('NONC', '?'))[:16]}...) - iBoot rejected the boot (see UART hash lines)")
+    try:
+        os.remove(NEEDS_PWN)             # the kernel took over: the next chain starts from a fresh pwn
+    except FileNotFoundError:
+        pass
     print("[+] chain sent - " + ("2nd Data booting, watch UART" if OSB else "watch [rdsetup] lines on screen / UART"), flush=True)
 
 if __name__ == '__main__':
