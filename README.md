@@ -182,11 +182,56 @@ set DUALBOOT_STOCK_CHAIN=1         # retry against build/chain-stock
 A refused `bootx` leaves iBEC running, so it can be sent again immediately. Set
 `DUALBOOT_RETRY_JUMPS=3` to re-send it automatically instead of stopping at the first refusal.
 
+After `bootx` the chain now waits for the device to settle (`DUALBOOT_JUMP_WATCH`, 20 s) instead of sampling
+USB once. The four outcomes mean different things:
+
+| what the device becomes | meaning |
+|---|---|
+| nothing, USB stays down | jumped; the kernel has the CPU |
+| `MODE Restore` | jumped and the restore ramdisk brought USB up |
+| `MODE Recovery` | iBoot refused `bootx` and never jumped |
+| `MODE DFU` | **the kernel died before it took over** (~1 s) and the SoC reset |
+
+That last row used to look like a refusal. It is an early panic, and DFU has no iBoot, so `getenv` cannot answer
+from there. The panic string is in NVRAM: power-cycle to Recovery (not DFU) and run `retry`, which prints it as
+`NVRAM panic from the last run:`. `retry` also refuses to overwrite that evidence by default when it finds a
+chain that jumped and left the device in DFU - `--now` sends anyway.
+
+```powershell
+$env:DUALBOOT_JUMP_WATCH = '60'     # longer settle window after bootx
+```
+
 `lib/chaincheck.py` audits the chain on disk **before** anything is sent: every IM4P tag must exist in the boot
-manifest, every stock payload's SHA-384 must equal the ticket's DGST, no payload may carry a foreign APNonce, and
-`iBSS.raw` must be present. The fourccs we rebuild on purpose (`ibec`, `ibss`, `rdsk`, `rtsc`, `rkrn`, `rdtr`) are
-reported as `patched` rather than as mismatches. `retry` refuses to send a chain that would fail at `bootx` unless
-you pass `--force`.
+manifest, every stock payload's SHA-384 must equal the ticket's DGST, `iBSS.raw` must be present. The fourccs we
+rebuild on purpose (`ibec`, `ibss`, `rdsk`, `rtsc`, `rkrn`, `rdtr`, `trxm`) are reported as `patched` rather than
+as mismatches. `retry` refuses to send a chain that would fail at `bootx` unless you pass `--force`.
+
+A payload wrapped with a different boot nonce than the ticket is reported as a note, not a failure: the patched
+iBoot skips the image4 nonce and digest checks, and the chain is wrapped with whichever ticket TSS signed. Use
+`--strict-nonce` to see what a stock iBoot would do with the same chain.
+
+```
+python lib\chaincheck.py build\chain --strict-nonce
+```
+
+**The same-build arm.** A kernel that dies in the first second is often build skew, not a bad patch: the setup
+chain deliberately borrows a still-signed build (`state.json: chain_build`) and that build's kernel, DeviceTree
+and SEP boot a device running a different one. To rule it out, build the chain from the device's own build:
+
+```powershell
+dualboot.cmd parts --build 24B119                    # fetches iBSS/iBEC/kernel/DT/SEP/ramdisk/TXM/... of that build
+$env:OSB_IPSW  = "$env:USERPROFILE\dualboot-work\ipsw-parts\<the directory `parts` printed>"
+python lib\mk_stockchain.py install                  # wraps them with the existing ticket
+python lib\chaincheck.py build\chain-stock           # every payload still tagged + digest-checked
+dualboot.cmd retry
+```
+
+`parts` prints the exact directory and the three follow-up commands, so nothing has to be guessed. It uses the
+same `ipsw-parts/` cache `prepare_tickets` does, so the second byte fetched is the first byte reused. A build that
+is not on ipsw.me or AppleDB takes `--ipsw <URL>`.
+
+Change one variable per run. `retry` prints `chain build` next to `device build` so a run can never be mistaken
+for the other arm.
 
 After a failed jump, the kernel's last panic is still in NVRAM and `retry` prints it as `NVRAM panic from the last
 run:` - it survives a power cycle and is readable in stock Recovery, so a panic does not need a second pwn to

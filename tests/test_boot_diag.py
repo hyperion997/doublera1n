@@ -287,10 +287,98 @@ class CrumbMark(unittest.TestCase):
         self.assertIn('REPLAY', out.getvalue())
 
 
+class JumpState(unittest.TestCase):
+    """jump_state() names what the device became after a jump: a kernel that dies in ~150 ms resets
+    the SoC into DFU, and DFU cannot answer getenv. That used to be reported as an iBoot refusal."""
+
+    def run_state(self, answers, seconds=6.0):
+        import boot_chain
+        seq = list(answers)
+
+        def fake_query():
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+
+        clock = [0.0]
+
+        class FakeTime:
+            @staticmethod
+            def time(): return clock[0]
+
+            @staticmethod
+            def sleep(s): clock[0] += s
+
+        with mock.patch.object(boot_chain.common, 'irec_query', side_effect=fake_query), \
+             mock.patch.object(boot_chain, 'time', FakeTime):
+            return boot_chain.jump_state(seconds=seconds)
+
+    def test_a_restore_device_means_the_kernel_took_over(self):
+        mode, seen = self.run_state([{'MODE': 'Restore'}])
+        self.assertEqual(mode, 'RESTORE')
+        self.assertEqual([m for _, m in seen], ['RESTORE'])
+
+    def test_a_reset_into_dfu_is_an_early_panic_not_a_refusal(self):
+        mode, seen = self.run_state([{'MODE': 'DFU'}, {}, {}])
+        self.assertEqual(mode, 'DFU')
+        self.assertEqual(seen[0][1], 'DFU')
+
+    def test_a_recovery_prompt_is_a_refusal(self):
+        mode, seen = self.run_state([{'MODE': 'Recovery', 'PWND': ''}])
+        self.assertEqual(mode, 'RECOVERY')
+
+    def test_nothing_ever_answering_is_reported_as_no_mode(self):
+        mode, seen = self.run_state([{}, {}])
+        self.assertEqual(mode, '')
+        self.assertEqual(seen, [])
+
+
+class FinishBootx(unittest.TestCase):
+    """finish_bootx() must not call an early panic a refusal, and must not call a refusal a boot."""
+
+    def run_finish(self, left, back, state=('', [])):
+        import boot_chain
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'jump_state', return_value=state), \
+             mock.patch.object(boot_chain, 'show_crumbs'), \
+             mock.patch.object(boot_chain, 'show_env'), \
+             contextlib.redirect_stdout(out):
+            try:
+                boot_chain.finish_bootx(left, back, None)
+                code = 0
+            except SystemExit as e:
+                code = 0 if e.code in (None, 0) else 1
+        return code, out.getvalue()
+
+    def test_never_dropping_is_a_refusal(self):
+        code, log = self.run_finish(None, None)
+        self.assertEqual(code, 1)
+        self.assertIn('USB never dropped', log)
+
+    def test_staying_down_is_a_jump(self):
+        code, log = self.run_finish(1.01, None)
+        self.assertEqual(code, 0)
+        self.assertIn('the kernel has the CPU', log)
+
+    def test_a_reset_into_dfu_points_at_the_nvram_panic(self):
+        code, log = self.run_finish(1.01, 1.16, ('DFU', [(1.5, 'DFU')]))
+        self.assertEqual(code, 1)
+        self.assertIn('SoC reset into DFU', log)
+        self.assertIn('dualboot.py retry', log)
+        self.assertNotIn('Recovery prompt', log)
+
+    def test_restore_mode_is_a_clean_boot(self):
+        code, log = self.run_finish(1.01, 8.0, ('RESTORE', [(8.0, 'RESTORE')]))
+        self.assertEqual(code, 0)
+        self.assertIn('MODE Restore', log)
+
+    def test_a_recovery_return_is_a_refusal(self):
+        code, log = self.run_finish(1.01, 1.16, ('RECOVERY', [(1.5, 'RECOVERY')]))
+        self.assertEqual(code, 1)
+        self.assertIn('Recovery prompt', log)
+
+
 class Nonce(unittest.TestCase):
     def test_bare_hex_is_the_nonce(self):
         self.assertEqual(common.parse_nonce('a94c70cb'), bytes.fromhex('a94c70cb'))
-
     def test_0x_prefix_and_case_are_accepted(self):
         self.assertEqual(common.parse_nonce(' 0XA94C70cb '), bytes.fromhex('a94c70cb'))
 

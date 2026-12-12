@@ -92,10 +92,19 @@ class Analyse(unittest.TestCase):
         self.assertTrue(problems)
         self.assertIn('digest is not the ticket digest', ' '.join(problems))
 
-    def test_a_payload_wrapped_with_another_ticket_is_fatal(self):
+    def test_a_payload_wrapped_with_another_ticket_is_a_note_by_default(self):
+        # the patched iBoot skips the image4 check; wrapping with a different boot nonce is expected
         other = ticket_for([('rkrn', b'apple kernel')], nonce=b'\x11' * 32)
         self.payload('Kernelcache.img4', 'rkrn', b'apple kernel', im4m=other)
         rows, problems = chaincheck.analyse(self.chain, self.ticket)
+        self.assertFalse(problems, problems)
+        states = {r[0]: r[2] for r in rows}
+        self.assertEqual(states['Kernelcache.img4'], 'ok')
+
+    def test_a_foreign_nonce_is_fatal_with_strict_nonce(self):
+        other = ticket_for([('rkrn', b'apple kernel')], nonce=b'\x11' * 32)
+        self.payload('Kernelcache.img4', 'rkrn', b'apple kernel', im4m=other)
+        rows, problems = chaincheck.analyse(self.chain, self.ticket, strict_nonce=True)
         self.assertTrue(problems)
         self.assertIn('does not match', ' '.join(problems))
 

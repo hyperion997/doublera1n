@@ -26,7 +26,7 @@ import osbcfg
 
 # fourccs that are ours by construction: their IM4P digest cannot match Apple's ticket, so a mismatch is
 # information ("patched"), not a failure.  Everything else must hash to the ticket or bootx will refuse it.
-REBUILT = {'ibec', 'rdsk', 'rtsc', 'rkrn', 'rdtr', 'ibss'}
+REBUILT = {'ibec', 'rdsk', 'rtsc', 'rkrn', 'rdtr', 'ibss', 'trxm'}
 
 def ticket_path(explicit=None):
     for p in (explicit, osbcfg.out('apticket.im4m'), osbcfg.TICKET):
@@ -42,8 +42,14 @@ def _read(path):
     with open(path, 'rb') as f:
         return f.read()
 
-def analyse(chain_dir, ticket=None):
-    """[(name, fourcc, state, detail)] and [problem]. state is one of ok/patched/FAIL."""
+def analyse(chain_dir, ticket=None, strict_nonce=False):
+    """[(name, fourcc, state, detail)] and [problem]. state is one of ok/patched/note/FAIL.
+
+    `strict_nonce` treats a payload wrapped with another boot nonce as fatal. It is not fatal by default:
+    the patched iBoot bypasses the image4 digest and nonce checks, and the chain is deliberately wrapped
+    with whichever ticket TSS signed (the device's boot nonce differs from the ticket nonce after a pwn),
+    so a mismatch is information, not a rejection. A stock iBoot would reject it - that is what --strict-nonce
+    is for."""
     from pyimg4 import IM4M, IMG4
     rows, problems = [], []
     tpath = ticket_path(ticket)
@@ -80,7 +86,7 @@ def analyse(chain_dir, ticket=None):
         entry = next(i for i in im4m.images if i.fourcc == fourcc)
         matches = getattr(entry, 'digest', b'') == digest
         wrapped = g.im4m is not None and nonce_of(g.im4m) != ticket_nonce
-        if wrapped:
+        if wrapped and strict_nonce:
             rows.append((name, fourcc, 'FAIL', 'wrapped with a different APNonce than the ticket'))
             problems.append(f'{name}: its IM4M does not match {os.path.basename(tpath)}')
         elif matches:
@@ -90,16 +96,29 @@ def analyse(chain_dir, ticket=None):
         else:
             rows.append((name, fourcc, 'FAIL', 'digest does not match the ticket (wrong build/identity?)'))
             problems.append(f'{name}: digest is not the ticket digest')
+        if wrapped and not strict_nonce:
+            # not a problem: the patched iBoot skips the image4 digest and nonce checks, and the chain is
+            # wrapped with whatever ticket TSS signed. Worth saying out loud, since a stock iBoot would reject it.
+            rows.append((name + ' [im4m]', fourcc,
+                         'note', f'wrapped with boot nonce {nonce_of(g.im4m)[:16]}..., ticket has '
+                                 f'{ticket_nonce[:16]}... - fine for the patched iBoot, fatal for a stock one'))
     return rows, problems
 
-def report(chain_dir, ticket=None):
-    rows, problems = analyse(chain_dir, ticket)
+def report(chain_dir, ticket=None, strict_nonce=False):
+    rows, problems = analyse(chain_dir, ticket, strict_nonce)
     print(f"chain {chain_dir}")
     for name, fourcc, state, detail in rows:
+        if name.endswith(' [im4m]') and state == 'note':
+            continue                    # one summary line below instead of 16 notes
         print(f"  {state:8s} {name:24s} {fourcc or '-':5s} {detail}")
+    notes = [r for r in rows if r[2] == 'note']
+    if notes:
+        print(f"  note     {len(notes)} payloads are wrapped with a different boot nonce than the ticket"
+              " - the patched iBoot ignores the image4 nonce/digest for those")
     for p in problems:
         print(f"  ! {p}")
-    print(f"  {'OK' if not problems else 'NOT SENDABLE'}: {len(rows) - 1} payloads, {len(problems)} problem(s)")
+    payloads = len([r for r in rows if not r[0].endswith(' [im4m]')]) - 1
+    print(f"  {'OK' if not problems else 'NOT SENDABLE'}: {payloads} payloads, {len(problems)} problem(s)")
     return problems
 
 def main(argv=None):
@@ -109,10 +128,12 @@ def main(argv=None):
         i = argv.index('--ticket')
         ticket = argv[i + 1]
         del argv[i:i + 2]
+    strict_nonce = '--strict-nonce' in argv
+    argv = [a for a in argv if a != '--strict-nonce']
     chain = argv[0] if argv else osbcfg.work(os.environ.get('OSB_CHAIN_DIR', 'chain-stock'))
     if not os.path.isdir(chain):
         sys.exit(f"chaincheck: no chain directory at {chain}")
-    sys.exit(1 if report(chain, ticket) else 0)
+    sys.exit(1 if report(chain, ticket, strict_nonce) else 0)
 
 if __name__ == '__main__':
     main()

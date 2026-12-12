@@ -389,27 +389,76 @@ def bootx_and_watch(boot_args, tries=1):
         break
     return left, back
 
-def finish_bootx(left, back, pre_crumbs):
-    """Shared tail: a real refusal dumps iBoot's environment; a jump clears the resume marker."""
-    # A return means either iBoot refused (Recovery) or the kernel reached the restore ramdisk (Restore).
-    q = (common.irec_query() or {}) if (left is None or back is not None) else {}
-    if not q and back is not None:         # Restore mode needs a moment before it answers
-        time.sleep(3)
+JUMP_WATCH = float(os.environ.get('DUALBOOT_JUMP_WATCH') or 20)
+
+def jump_state(seconds=None):
+    """What the device became after bootx, watched instead of sampled once.
+
+    Restore   the kernel took over and its ramdisk brought USB up
+    Recovery  iBoot refused bootx and never jumped (iBEC is still there)
+    DFU       the kernel died before it took over and the SoC reset - an early panic, ~1 s in.
+              DFU has no iBoot, so getenv cannot answer: the panic is readable only after a power
+              cycle back to Recovery
+    ''        came back once and left again: the SoC reset without re-enumerating (same meaning as DFU)
+    """
+    t0 = time.time()
+    end = t0 + (JUMP_WATCH if seconds is None else seconds)
+    seen, last = [], ''
+    while time.time() < end:
         q = common.irec_query() or {}
-    if left is None or (back is not None and q.get('MODE') != 'Restore'):
-        print("   iBoot is at the Recovery prompt - environment after bootx:", flush=True)
-        show_crumbs(pre_crumbs)
-        show_env(('boot-args', 'tc-path', 'loadaddr', 'filesize', 'ramdisk-size',
-                  'build-version', 'panic'))
-        sys.exit("!! bootx did not start the kernel "
-                 f"(NONC {str(q.get('NONC', '?'))[:16]}...) - iBoot rejected the boot")
-    if back is not None:
-        print("   the kernel took over - the device is in Restore mode", flush=True)
+        mode = (q.get('MODE') or '').upper()
+        if mode and mode != last:
+            seen.append((time.time() - t0, mode))
+            last = mode
+        if mode == 'RESTORE' or (mode == 'RECOVERY' and 'usbliter8' not in (q.get('PWND') or '')):
+            break                       # settled: the ramdisk is up, or iBoot is at its prompt
+        time.sleep(1)
+    return last, seen
+
+def _refused(pre_crumbs, q, why):
+    print(f"   {why} - iBoot is at the Recovery prompt, environment after bootx:", flush=True)
+    show_crumbs(pre_crumbs)
+    show_env(('boot-args', 'tc-path', 'loadaddr', 'filesize', 'ramdisk-size',
+              'build-version', 'panic'))
+    sys.exit("!! bootx did not start the kernel "
+             f"(NONC {str((q or {}).get('NONC', '?'))[:16]}...) - iBoot rejected the boot")
+
+def _booted():
     try:
         os.remove(NEEDS_PWN)             # the kernel took over: the next chain starts from a fresh pwn
     except FileNotFoundError:
         pass
-    print("[+] chain sent - " + ("2nd Data booting, watch UART" if OSB else "watch [rdsetup] lines on screen / UART"), flush=True)
+    print("[+] chain sent - " + ("2nd Data booting, watch UART" if OSB else
+                                 "watch [rdsetup] lines on screen / UART"), flush=True)
+
+def finish_bootx(left, back, pre_crumbs):
+    """Shared tail: a refusal dumps iBoot's environment; a jump is named by what the device becomes
+    afterwards, not by the instant USB returns. The 14:03 run died ~150 ms after the jump and reset
+    into DFU, which the old one-shot query reported as a refusal and hid as 'nothing to see'."""
+    if left is None:
+        _refused(pre_crumbs, common.irec_query() or {}, 'USB never dropped')
+    if back is None:
+        print("   verdict: USB stayed down - iBoot jumped, the kernel has the CPU", flush=True)
+        _booted()
+        return
+    mode, seen = jump_state()
+    trail = ' -> '.join(f'+{t:.2f}s {m}' for t, m in seen) or 'nothing answered'
+    print(f"   after bootx: {trail}", flush=True)
+    if mode == 'RESTORE':
+        print("   verdict: jumped - the kernel took over and its ramdisk is up (MODE Restore)", flush=True)
+        _booted()
+        return
+    if mode == 'RECOVERY':
+        _refused(pre_crumbs, common.irec_query() or {}, 'USB came back at the Recovery prompt')
+    if mode == 'DFU':
+        print("   verdict: the kernel died before it took over - the SoC reset into DFU\n"
+              "            that is an early panic (~1 s in). DFU has no iBoot, so getenv cannot answer:\n"
+              "            power-cycle to Recovery (not DFU) and run `dualboot.py retry` to read the\n"
+              "            NVRAM panic it left behind", flush=True)
+        sys.exit(1)
+    print("   verdict: USB came back once and left again - the kernel reset the SoC (early panic)\n"
+          "            power-cycle to Recovery and run `dualboot.py retry` to read the NVRAM panic", flush=True)
+    sys.exit(1)
 
 def probe():
     """Nothing is uploaded: read what the device will tell us, and audit the chain on disk.

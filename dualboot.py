@@ -268,6 +268,12 @@ def retry_workspace(q):
 def retry_probe(ws):
     """What the device says about itself, before anything is sent: the panic from the last jump, the args the
     running iBEC would use, and whether the chain on disk can pass bootx at all."""
+    chain_build = ws.state.get('chain_build') or ws.profile['build']
+    say(f"  chain build: {chain_build}  (device runs {ws.profile['build']})")
+    if chain_build != ws.profile['build']:
+        warn("the chain's kernel/DeviceTree/SEP come from a different build than the device. The patched iBoot "
+             "accepts it, but a kernel that dies in the first second is often this skew - the same-build arm "
+             "is the cheapest way to rule it out (README: Retrying a chain without a re-pwn).")
     for k in ('build-version', 'boot-args', 'ramdisk-size'):
         v = common.irec_getenv(k)
         if v:
@@ -328,6 +334,19 @@ def cmd_retry(a):
     if mode == 'DFU':
         if 'usbliter8' not in (q.get('PWND') or ''):
             die("DFU but not pwned - the usbliter8 board pwns it on entry; replug and let it run")
+        chain = setup_chain_dir()
+        if os.path.exists(ws.p('build', chain, '.needs-pwn')) and not getattr(a, 'now', False):
+            # a chain that reached [3] and now sits in DFU did not return to iBoot: it jumped and the SoC
+            # reset. That is an early kernel panic, and the only copy is the NVRAM panic string.
+            say("this DFU is a reset after a jump, not a fresh start:")
+            say("  the chain sent firmware and bootx, the kernel died (~1 s) and the SoC reset into DFU.")
+            say("  the panic string is in NVRAM and a pwn overwrites the boot nonce, so reading it first")
+            say("  is the difference between a guess and a fix:")
+            say("    1. hold Power + Home until the screen goes black")
+            say("    2. Power + Home again until the Apple logo, then release - Recovery, not DFU")
+            say("    3. `dualboot.py retry` prints the panic and does not send anything")
+            if not common.ask("send the chain now anyway?", default=False):
+                return
         say("pwned DFU - full chain, [1]-[6]")
         retry_full(ws, a)
         say("chain sent; rdsetup output follows over the relay")
@@ -635,6 +654,49 @@ def cmd_precheck(a):
 def cmd_profile(a):
     run(sys.executable, os.path.join(LIB, 'mkprofile.py'), '--ipsw', a.ipsw, '--board', pick_board(a),
         *(['--force'] if a.force else []), *(['--rootfs', a.rootfs] if a.rootfs else []))
+
+# All boot components a restore chain sends; missing keys are skipped per board/build.
+BOOT_COMPONENTS = ('iBSS', 'iBEC', 'KernelCache', 'DeviceTree', 'RestoreSEP', 'RestoreRamDisk',
+                   'RestoreTrustCache', 'ANE', 'AOP', 'AVE', 'Ap,SecurePageTableMonitor',
+                   'Ap,TrustedExecutionMonitor', 'GFX', 'ISP', 'PMP', 'StaticTrustCache', 'SIO',
+                   'WCHFirmwareUpdater')
+
+def cmd_parts(a):
+    """Fetch one build's boot components into ipsw-parts/, the same cache prepare_tickets uses.
+
+    This is how the same-build arm is built: the setup chain normally borrows the still-signed build, so its
+    kernel/DeviceTree/SEP are one version older than the device. Fetching the device's own build lets
+    mk_stockchain.py build a chain with no build skew at all, without a reinstall and without a pwn."""
+    import precheck, plistlib
+    board = (a.board or (load_selected() or {}).get('board') or pick_board(a)).lower()
+    build = a.build
+    if not build:
+        sel = load_selected() or {}
+        build = sel.get('build') or die("no build given - pass --build <build> (dualboot.py versions)")
+    product = BOARD_PRODUCTS.get(board, [''])[0]
+    url = a.ipsw
+    if not url or not url.startswith(('http://', 'https://')):
+        if a.ipsw:
+            die("--ipsw must be a URL here: a local IPSW is not needed, only its boot components are fetched")
+        apple = precheck.apple_build(product, build) or die(
+            f"{build}: not found on ipsw.me or AppleDB for {product} (or offline) - pass --ipsw <URL>")
+        url = apple['url']
+    say(f"fetching iOS {build} boot components for {board} ...")
+    d = precheck.fetch_parts(url, build, board, [])
+    man = plistlib.load(open(os.path.join(d, 'BuildManifest.plist'), 'rb'))
+    ident = [b for b in man['BuildIdentities']
+             if b['Info'].get('DeviceClass', '').lower() == board
+             and b['Info'].get('RestoreBehavior') == 'Erase']
+    if not ident:
+        die(f"{build} has no Erase identity for {board}")
+    want = [k for k in BOOT_COMPONENTS if k in ident[0]['Manifest']]
+    say(f"fetching {len(want)} boot components: {', '.join(want)}")
+    d = precheck.fetch_parts(url, build, board, want)
+    say(f"parts in {d}")
+    say("build a chain from it with:")
+    say(f'   set OSB_IPSW={d}')
+    say("   python lib\\mk_stockchain.py install    (or mk_chain.py / mk_osbjb.py)")
+    say("   python lib\\chaincheck.py build\\chain-stock")
 
 def ipsw_products(path):
     """SupportedProductTypes of an IPSW's BuildManifest (iPad IPSWs are named by marketing name, not iPad12,1)."""
@@ -1823,6 +1885,7 @@ def main():
                    help='bootx only, reusing the kernel/ramdisk the running iBEC already holds')
     s.add_argument('--wait', action='store_true', help='from stock Recovery: wait for pwned DFU, then run')
     s.add_argument('--force', action='store_true', help='send even when the chain audit says bootx would reject it')
+    s.add_argument('--now', action='store_true', help='send even when the DFU came from a reset (skips the panic prompt)')
     s = sub.add_parser('versions', help='iOS versions: local profiles + Apple builds'); s.add_argument('--board')
     s.add_argument('--plain', action='store_true', help=argparse.SUPPRESS)
     s = sub.add_parser('select', help='choose the iOS version installed on the phone')
@@ -1834,6 +1897,9 @@ def main():
     s = sub.add_parser('profile', help='generate a version profile from an IPSW (every patch re-resolved)')
     s.add_argument('--ipsw', required=True); s.add_argument('--board', help=BOARD_HELP)
     s.add_argument('--rootfs'); s.add_argument('--force', action='store_true')
+    s = sub.add_parser('parts', help="fetch one build's boot components into ipsw-parts (same-build chain arm)")
+    s.add_argument('--build'); s.add_argument('--board', help=BOARD_HELP)
+    s.add_argument('--ipsw', help='IPSW URL when the build is not on ipsw.me/AppleDB')
     s = sub.add_parser('os2', help='2nd iOS on its own volumes (DEVELOPING FEATURE, not device-tested)')
     o = s.add_subparsers(dest='os2cmd')
     i = o.add_parser('install', help='stage another iOS 27.x (2nd Data must be running)')
@@ -1851,6 +1917,7 @@ def main():
     {'boot': cmd_boot, 'install': cmd_install, 'remove': cmd_remove, 'provision': cmd_provision,
      'status': cmd_status, 'doctor': cmd_doctor, 'ssh': cmd_ssh, 'rebuild': cmd_rebuild,
      'versions': cmd_versions, 'select': cmd_select, 'profile': cmd_profile, 'precheck': cmd_precheck,
+     'parts': cmd_parts,
      'retry': cmd_retry, 'again': cmd_retry,
      'os2': cmd_os2,
      None: cmd_auto}[a.cmd](a)
