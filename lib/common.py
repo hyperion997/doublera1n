@@ -328,6 +328,38 @@ def find_profile(board, build):
             return p
     return None
 
+def save_state(path, state):
+    """Write state.json atomically and keep the previous copy as .bak.
+
+    A kill or power loss between writes must not leave a truncated file that disables every command;
+    load_state() falls back to the last good copy."""
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(state, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            os.replace(path, path + '.bak')
+        os.replace(tmp, path)
+        if not os.path.exists(path + '.bak'):
+            shutil.copy2(path, path + '.bak')   # first save: keep a recoverable copy too
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+def load_state(path):
+    """state.json as a dict, falling back to the last good copy; {} when neither is readable."""
+    for p in (path, path + '.bak'):
+        try:
+            with open(p, encoding='utf-8') as f:
+                s = json.load(f)
+            if isinstance(s, dict):
+                return s
+        except (OSError, ValueError):
+            continue
+    return {}
+
 # ----------------------------------------------------------------------------------------------- workspace
 def clear_dir(path, keep=()):
     """Remove generated files from a previous build, keeping the named markers and every subdirectory.
@@ -352,21 +384,12 @@ class Workspace:
         for d in ('out', 'build', 'build/ipsw', 'logs'):
             os.makedirs(os.path.join(self.root, d), exist_ok=True)
         self.state_file = os.path.join(self.root, 'state.json')
-        self.state = json.load(open(self.state_file)) if os.path.exists(self.state_file) else {}
+        self.state = load_state(self.state_file)
 
     def p(self, *a): return os.path.join(self.root, *a)
     def save(self):
         """Write state.json atomically: a kill during install must not leave a truncated state."""
-        tmp = self.state_file + '.tmp'
-        try:
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.state, f, indent=1)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.state_file)
-        finally:
-            if os.path.exists(tmp):
-                os.remove(tmp)
+        save_state(self.state_file, self.state)
 
     def env(self, **extra):
         e = dict(os.environ)

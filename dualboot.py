@@ -27,6 +27,7 @@ from common import (serial_source, parse_ticket, SerialFileTail,
                     list_profiles, find_profile, Workspace, SSH, SSH_PORT, device_udid, usbmux_info, pair_device,
                     PANIC_MARKERS, SETUP_FAILURE_MARKERS, boot_failure, boot_failure_text, log_tail, rdsetup_stage,
                     IS_WINDOWS, IS_MACOS, WORKROOT, LIB, PAYLOAD, BOARD_PRODUCTS, BOARD_HELP)
+import common
 from apfs import reader as apfs, stage as apfs_stage
 
 def check_windows_dfu():
@@ -49,7 +50,7 @@ def workspaces_for(ecid):
     out = []
     for d in sorted(glob.glob(os.path.join(WORKROOT, e + '-*'))):
         st = os.path.join(d, 'state.json')
-        s = json.load(open(st)) if os.path.exists(st) else {}
+        s = common.load_state(st)
         out.append((d, s))
     return out
 
@@ -262,7 +263,7 @@ def cmd_status(a):
         st = os.path.join(d, 'state.json')
         if not os.path.exists(st):
             continue
-        s = json.load(open(st))
+        s = common.load_state(st)
         say(f"  {os.path.basename(d)}: installed={s.get('installed', False)} last_boot={s.get('last_boot', '-')}")
     q = irec_query()
     if q:
@@ -287,8 +288,8 @@ def cmd_ssh(a):
              for d, s in (workspaces_for(ecid) if ecid else []) if s.get('installed')]
     if not cands:
         # phone is booted (not in irecovery): take the only installed workspace
-        alls = [(d, json.load(open(os.path.join(d, 'state.json')))) for d in glob.glob(os.path.join(WORKROOT, '*'))
-                if os.path.exists(os.path.join(d, 'state.json')) and not os.path.basename(d).startswith(OS2_PREFIX)]
+        alls = [(d, common.load_state(os.path.join(d, 'state.json'))) for d in glob.glob(os.path.join(WORKROOT, '*'))
+                if not os.path.basename(d).startswith(OS2_PREFIX)]
         alls = [(d, s) for d, s in alls if s.get('installed')]
         if len(alls) != 1: die("cannot tell which phone - use --ecid")
         d, s = alls[0]; cands = [Workspace(os.path.basename(d).split('-')[0], profile_or_die(s['board'], s['build']))]
@@ -317,7 +318,7 @@ def only_installed_ws(ecid=None):
     for d in sorted(glob.glob(os.path.join(WORKROOT, '*'))):
         st = os.path.join(d, 'state.json')
         if os.path.exists(st) and not os.path.basename(d).startswith(OS2_PREFIX):
-            s = json.load(open(st))
+            s = common.load_state(st)
             if s.get('installed') and (not ecid or os.path.basename(d).startswith(ecid.lower().replace('0x', '').zfill(16))):
                 alls.append((d, s))
     if len(alls) != 1:
@@ -1380,7 +1381,7 @@ def os2_workspaces(ecid=None):
     out = []
     for d in sorted(glob.glob(os.path.join(WORKROOT, OS2_PREFIX + (e + '-' if e else '') + '*'))):
         st = os.path.join(d, 'state.json')
-        out.append((d, json.load(open(st)) if os.path.exists(st) else {}))
+        out.append((d, common.load_state(st)))
     return out
 
 def os2_ws(ecid=None, need='ready'):
@@ -1645,7 +1646,7 @@ def cmd_os2_remove(a):
         die("removing the 2nd iOS failed (see above)")
     for d, s in st:
         s.update(staged=None, ready=False, provisioned=None, removed=time.strftime('%Y-%m-%d %H:%M:%S'))
-        json.dump(s, open(os.path.join(d, 'state.json'), 'w'), indent=1)
+        common.save_state(os.path.join(d, 'state.json'), s)
     say("2nd iOS removed.")
 
 def cmd_os2_status(a):

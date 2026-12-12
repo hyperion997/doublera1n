@@ -425,6 +425,34 @@ class ClearDir(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(tmp)), ['.needs-pwn', 'nested'])
 
 
+class StateFiles(unittest.TestCase):
+    def test_corrupt_state_falls_back_to_the_last_good_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'state.json')
+            common.save_state(p, {'installed': True, 'board': 'j181ap'})
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write('{"installed": tru')
+            self.assertEqual(common.load_state(p), {'installed': True, 'board': 'j181ap'})
+            self.assertEqual(common.load_state(os.path.join(tmp, 'missing.json')), {})
+
+    def test_save_state_keeps_the_previous_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, 'state.json')
+            common.save_state(p, {'n': 1})
+            common.save_state(p, {'n': 2})
+            self.assertEqual(common.load_state(p), {'n': 2})
+            self.assertEqual(common.load_state(p + '.bak'), {'n': 1})
+
+    def test_workspaces_for_survives_a_corrupt_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, '0012313e11e3c02e-24B119')
+            os.makedirs(d)
+            with open(os.path.join(d, 'state.json'), 'w', encoding='utf-8') as f:
+                f.write('{')
+            with mock.patch.object(dualboot, 'WORKROOT', tmp):
+                self.assertEqual(dualboot.workspaces_for('0012313e11e3c02e'), [(d, {})])
+
+
 class NativeStream(unittest.TestCase):
     """native_stream pipes a tar from the image to the (local, here) receiving tar."""
 
