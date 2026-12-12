@@ -59,5 +59,30 @@ class SystemIpsw(unittest.TestCase):
         self.assertEqual(chain, system)
 
 
+class HandExtractedTree(unittest.TestCase):
+    """No BuildManifest.plist means the fallback file names, and those belong to d421ap's 24B119 tree."""
+
+    def query(self, ipsw, board):
+        code = "import osbcfg; print(osbcfg.ipsw('KernelCache'))"
+        e = dict(os.environ, PYTHONPATH=LIB, OSB_WORK=os.path.join(ipsw, 'work'),
+                 OSB_BOARD=board, OSB_IPSW=ipsw)
+        e.pop('OSB_SYSTEM_IPSW', None)
+        return subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=e)
+
+    def test_another_board_is_refused_instead_of_read_from_d421ap_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.query(tmp, 'j181ap')
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('BuildManifest', r.stderr)
+            self.assertIn('d421ap', r.stderr)
+
+    def test_d421ap_still_uses_its_hand_extracted_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.query(tmp, 'd421ap')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(os.path.normpath(r.stdout.strip()),
+                             os.path.normpath(os.path.join(tmp, 'kernelcache.release.iphone12')))
+
+
 if __name__ == '__main__':
     unittest.main()

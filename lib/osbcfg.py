@@ -77,6 +77,8 @@ _LEGACY = {  # 24B119 / d421ap names, used when the IPSW dir has no BuildManifes
     'RestoreSEP': 'Firmware/all_flash/sep-firmware.d421.RELEASE.im4p',
 }
 
+_LEGACY_BOARD = 'd421ap'   # the board those hand-extracted names belong to
+
 def _identity(root):
     bm = os.path.join(root, 'BuildManifest.plist')
     if not os.path.exists(bm):
@@ -93,6 +95,12 @@ _SYSTEM_ID = _ID if SYSTEM_IPSW == IPSW else _identity(SYSTEM_IPSW)
 
 def _comp(ident, key):
     if ident is None:
+        # the fallback names are one board's files; handing them to another board would read the wrong
+        # component (or nothing) and fail much later, inside a patch or a signature check
+        if BOARD.lower() != _LEGACY_BOARD:
+            raise SystemExit(f"!! {BOARD}: this build tree has no BuildManifest.plist and lib/osbcfg.py's "
+                             f"hand-extracted file names are for {_LEGACY_BOARD} only - point OSB_IPSW at a "
+                             "complete IPSW directory")
         return _LEGACY[key]
     p = ident['Manifest'].get(key, {}).get('Info', {}).get('Path')
     if not p:
