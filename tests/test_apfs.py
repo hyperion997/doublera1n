@@ -461,7 +461,7 @@ class XFieldPadding(unittest.TestCase):
         self.assertEqual(fields[xfields.INO_DSTREAM], b'hello')
 
 
-def build_dmg(path, name, data):
+def build_dmg(path, name, data, start_sector=0):
     """Write a one-partition flattened DMG with a raw first sector and a zlib remainder."""
     sectors = (len(data) + 511) // 512
     payload_data = data + b'\0' * (sectors * 512 - len(data))
@@ -480,7 +480,7 @@ def build_dmg(path, name, data):
     mish = bytearray(204)
     mish[0:4] = b'mish'
     struct.pack_into('>I', mish, 4, 1)
-    struct.pack_into('>QQQ', mish, 8, 0, sectors, 0)
+    struct.pack_into('>QQQ', mish, 8, start_sector, sectors, 0)
     struct.pack_into('>II', mish, 32, 1, 1)
     struct.pack_into('>I', mish, 200, len(chunks))
     mish += table
@@ -497,7 +497,7 @@ def build_dmg(path, name, data):
     struct.pack_into('>III', footer, 4, 4, 512, 1)
     struct.pack_into('>QQ', footer, 24, 0, len(body))
     struct.pack_into('>QQ', footer, 216, len(body), len(plist))
-    struct.pack_into('>Q', footer, 492, sectors)
+    struct.pack_into('>Q', footer, 492, start_sector + sectors)
     with open(path, 'wb') as f:
         f.write(body)
         f.write(plist)
@@ -539,6 +539,40 @@ class DMG(unittest.TestCase):
                 self.assertEqual(reader.read(300), padded[400:700])
                 reader.seek(-100, 2)
                 self.assertEqual(reader.read(), padded[-100:])
+
+    def test_seekable_reader_honours_partition_start_sector(self):
+        # Chunk table offsets are absolute; the reader's cursor is partition-relative.
+        data = bytes((i * 11) & 0xFF for i in range(120000))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'offset.dmg')
+            build_dmg(path, 'Apple_APFS', data, start_sector=63)
+            with dmg.DMG(path) as image:
+                part = image.partitions[0]
+                self.assertEqual(part.start_sector, 63)
+                view = image.open_partition(part, seekable=True)
+                padded = data + b'\0' * (part.size - len(data))
+                self.assertEqual(view.read(1024), padded[:1024])
+                view.seek(1000)
+                self.assertEqual(view.read(4096), padded[1000:5096])
+
+    def test_open_image_reads_a_dmg_with_a_partition_offset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apfs_path = os.path.join(tmp, 'disk.apfs')
+            writer.create_container(apfs_path, volume=writer.VolumeSpec(name='dmgvol'))
+            with open(apfs_path, 'rb') as fh:
+                image_bytes = fh.read()
+            path = os.path.join(tmp, 'disk.dmg')
+            build_dmg(path, 'Apple_APFS', image_bytes, start_sector=40)
+            with reader.open_image(path) as container:
+                self.assertEqual(container.volume(0).name, 'dmgvol')
+            self.assertTrue(reader.is_apfs(path))
+
+    def test_is_apfs_rejects_a_dmg_that_does_not_hold_apfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'other.dmg')
+            build_dmg(path, 'Apple_APFS', b'not apfs at all' * 400)
+            self.assertTrue(dmg.is_dmg(path))
+            self.assertFalse(reader.is_apfs(path))
 
     def test_not_a_dmg(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -683,6 +717,40 @@ class Writer(unittest.TestCase):
                 self.assertGreater(omap.root().level, 0)
                 self.assertEqual(len(volume.list_dir(structs.ROOT_DIR_INO)), count)
                 self.assertEqual(volume.read_inode(volume.lookup('/f3999')), b'')
+
+    def test_container_accepts_a_block_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'device.apfs')
+            writer.create_container(path, volume=writer.VolumeSpec(name='devvol'))
+            with open(path, 'rb') as fh:
+                raw = fh.read()
+            with reader.Container(util.BlockDevice(raw)) as container:
+                self.assertEqual(container.volume(0).name, 'devvol')
+
+    def test_write_tar_streams_compressed_files(self):
+        # Compressed files come back as BytesIO, which has no `.size`; the tar
+        # header must use the inode's uncompressed size instead.
+        payload = b'compressed tar payload\n' * 300
+        cmpf = self.cmpf(3, len(payload), zlib.compress(payload))
+        root = writer.Entry(mode=0o40755, times=(self.WHEN,) * 4, children=[
+            writer.Entry(name='c.txt', mode=0o100644, times=(self.WHEN,) * 4,
+                         data=b'', has_stream=False,
+                         xattrs={'com.apple.decmpfs': cmpf}),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'tar.apfs')
+            writer.create_container(path, volume=writer.VolumeSpec(name='tarvol', root=root),
+                                    timestamp=self.WHEN)
+            with reader.open_image(path) as container:
+                volume = container.volume(0)
+                self.assertEqual(volume.read_inode(volume.lookup('/c.txt')), payload)
+                out = io.BytesIO()
+                volume.write_tar(out, paths=['/c.txt'])
+            out.seek(0)
+            with tarfile.open(fileobj=out, mode='r') as tar:
+                member = tar.getmember('c.txt')
+                self.assertEqual(member.size, len(payload))
+                self.assertEqual(tar.extractfile(member).read(), payload)
 
     def test_create_from_volume_preserves_compressed_files(self):
         attr_plain = b'attribute-compressed payload\n' * 40

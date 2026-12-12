@@ -22,7 +22,10 @@ BITMAP_BASE = 3
 BITMAP_BYTE_COUNT = 17         # 12 * (8 bitmap bits + 2 period-byte-count bits), padded
 
 
-class LzBitmapError(ValueError):
+from .errors import APFSError
+
+
+class LzBitmapError(APFSError):
     pass
 
 

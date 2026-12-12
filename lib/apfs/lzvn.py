@@ -20,6 +20,7 @@ DAMAGE.
 
 Streams produced by macOS carry padding after the end-of-stream opcode; the decoder stops at EOS and ignores
 whatever follows, matching lzvn_decode_buffer with a larger input length."""
+from .errors import APFSError
 
 EOS = 0x06
 NOP = (0x0E, 0x16)
@@ -49,7 +50,7 @@ def _build_opcode_sets():
 SML_D, LRG_D, PRE_D, MED_D = _build_opcode_sets()
 
 
-class LZVNError(ValueError):
+class LZVNError(APFSError):
     pass
 
 

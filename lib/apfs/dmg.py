@@ -22,6 +22,7 @@ import struct
 import zlib
 
 from . import lzfse
+from .errors import APFSError
 
 SECTOR = 512
 FOOTER_SIZE = 512
@@ -43,7 +44,7 @@ TYPE_COMMENT = 0x7FFFFFFE
 TYPE_LAST = 0xFFFFFFFF
 
 
-class DMGError(ValueError):
+class DMGError(APFSError):
     pass
 
 
@@ -162,7 +163,9 @@ class _SeekablePartitionReader(io.RawIOBase):
     def __init__(self, dmg, partition):
         self._dmg = dmg
         self._part = partition
-        self._starts = [c.disk_offset for c in partition.chunks]
+        # Chunk offsets are absolute disk offsets; reads are partition-relative.
+        base = partition.start_sector * SECTOR
+        self._starts = [c.disk_offset - base for c in partition.chunks]
         self._pos = 0
         self._cached_index = -1
         self._cached = b''
@@ -210,7 +213,7 @@ class _SeekablePartitionReader(io.RawIOBase):
             if index < 0:
                 break
             chunk = self._part.chunks[index]
-            offset = self._pos - chunk.disk_offset
+            offset = self._pos - self._starts[index]
             if offset >= chunk.disk_length:
                 break                       # a gap between chunks; the image has no data there
             data = self._chunk(index)

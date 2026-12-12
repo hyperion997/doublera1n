@@ -20,6 +20,7 @@ import struct
 import zlib
 
 from . import lzfse, lzvn, lzbitmap
+from .errors import APFSError
 
 MAGIC = 0x636d7066             # 'cmpf'
 XATTR_NAME = 'com.apple.decmpfs'
@@ -45,7 +46,7 @@ TYPE_DATALESS_DIR = 0x80000002
 RSRC_TYPES = frozenset((TYPE_ZLIB_RSRC, TYPE_LZVN_RSRC, TYPE_RAW_RSRC, TYPE_LZFSE_RSRC, TYPE_LZBITMAP_RSRC))
 
 
-class DecmpfsError(ValueError):
+class DecmpfsError(APFSError):
     pass
 
 

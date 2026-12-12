@@ -22,6 +22,7 @@ import tempfile
 import time
 
 from . import btree, dmg, structs, util, xfields, decmpfs
+from .errors import APFSError
 
 S_IFMT = 0o170000
 S_IFDIR = 0o040000
@@ -38,10 +39,6 @@ XATTR_SYMLINK = 'com.apple.fs.symlink'
 
 _MAC_EPOCH = 0
 _WINDOWS_BAD = re.compile(r'[<>:"|?*\x00-\x1f]')
-
-
-class APFSError(ValueError):
-    pass
 
 
 class VolumeEncrypted(APFSError):
@@ -724,7 +721,8 @@ class Volume:
                         tar.addfile(tarinfo)
                     else:
                         with self.open_inode(info.inode) as data:
-                            tarinfo.size = data.size
+                            size = getattr(data, 'size', None)
+                            tarinfo.size = info.size if size is None else size
                             tar.addfile(tarinfo, data)
                         if info.nlink > 1:
                             links[key] = name
@@ -792,7 +790,11 @@ class Container:
     """An APFS container: the newest checkpoint, the container object map and its volumes."""
 
     def __init__(self, source, block_size=None, checkpoint_xid=None):
-        self.device = util.BlockDevice(source, block_size or structs.BLOCK_SIZE)
+        if isinstance(source, util.BlockDevice):
+            self.device = source
+        else:
+            self.device = util.BlockDevice(source, block_size or structs.BLOCK_SIZE)
+        self.dmg = None
         self.size = self.device.size
         first = self.device.read(0)
         self.nx = structs.NXSuper(first)
@@ -800,7 +802,11 @@ class Container:
             raise APFSError("not an APFS container (no NXSB magic)")
         self.block_size = self.nx.block_size
         if self.block_size != self.device.block_size:
-            self.device = util.BlockDevice(source, self.block_size)
+            if isinstance(source, util.BlockDevice):
+                # Re-view the caller's handle at the size the superblock declares.
+                self.device = util.BlockDevice(source._fh, self.block_size)
+            else:
+                self.device = util.BlockDevice(source, self.block_size)
         self.checkpoint_xid = checkpoint_xid
         self.nx = self._newest_superblock(checkpoint_xid)
         self._omaps = {}
@@ -886,6 +892,9 @@ class Container:
 
     def close(self):
         self.device.close()
+        if self.dmg is not None:
+            self.dmg.close()
+            self.dmg = None
 
     def __enter__(self):
         return self
@@ -902,9 +911,12 @@ def open_image(source):
     if isinstance(source, (str, bytes, os.PathLike)) and not isinstance(source, (bytes, bytearray, memoryview)):
         if dmg.is_dmg(source):
             image = dmg.DMG(source)
-            part = image.open_partition(image.apfs_partition(), seekable=True)
-            device = util.BlockDevice(part, structs.BLOCK_SIZE)
-            container = Container(device)
+            try:
+                part = image.open_partition(image.apfs_partition(), seekable=True)
+                container = Container(util.BlockDevice(part, structs.BLOCK_SIZE))
+            except Exception:
+                image.close()
+                raise
             container.dmg = image
             return container
         return Container(source)
@@ -918,8 +930,8 @@ def is_apfs(source):
     try:
         if isinstance(source, (str, bytes, os.PathLike)) and not isinstance(source, (bytes, bytearray, memoryview)):
             if dmg.is_dmg(source):
-                with dementia_guard(source):
-                    return True
+                with dementia_guard(source) as matches:
+                    return bool(matches)
         if isinstance(source, (bytes, bytearray, memoryview)):
             return bytes(source[0x20:0x24]) == b'NXSB'
         with open(source, 'rb') as fh:
@@ -939,8 +951,9 @@ class dementia_guard:
     def __enter__(self):
         try:
             self.image = dmg.DMG(self.path)
-            self.image.open_partition(self.image.apfs_partition(), seekable=True).read(4)
-            return True
+            part = self.image.open_partition(self.image.apfs_partition(), seekable=True)
+            part.seek(0x20)
+            return part.read(4) == b'NXSB'
         except (OSError, dmg.DMGError):
             return False
 

@@ -26,6 +26,7 @@ such stream.
 import struct
 
 from . import lzvn
+from .errors import APFSError
 
 MAGIC_END = 0x24787662      # bvx$
 MAGIC_RAW = 0x2d787662      # bvx-
@@ -64,7 +65,7 @@ _FREQ_VALUE = (0, 2, 1, 4, 0, 3, 1, -1, 0, 2, 1, 5, 0, 3, 1, -1,
 _MASK64 = (1 << 64) - 1
 
 
-class LZFSEError(ValueError):
+class LZFSEError(APFSError):
     pass
 
 
@@ -279,7 +280,7 @@ def _parse_v1(data, block):
     """Parse a bvx1 header (uncompressed frequency tables); returns (header, header_size)."""
     if block + V1_HEADER_SIZE > len(data):
         raise LZFSEError("truncated bvx1 header")
-    raw = struct.unpack_from('<7I2i4H i3H', data, block)
+    raw = struct.unpack_from('<7Ii4Hi3H', data, block)
     header = _new_header(raw[1])
     header['n_literals'] = raw[3]
     header['n_matches'] = raw[4]
