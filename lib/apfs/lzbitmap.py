@@ -156,12 +156,18 @@ def _decompress_chunk(data, start, end, out):
                 while nibble == 0x0F:
                     nibble = read_nibble()
                     repeat += nibble
+                    if repeat > 0xFFFF:
+                        raise LzBitmapError("repetition count overflows 16 bits")
         for _ in range(repeat):
             apply_number(number)
 
 
-def decompress(data):
-    """Decompress a whole LZBITMAP buffer (magic included) and return the bytes."""
+def decompress(data, expected=None):
+    """Decompress a whole LZBITMAP buffer (magic included) and return the bytes.
+
+    ``expected`` bounds the output while decoding (the C decoder's ``dest_left``); a chunk that
+    would exceed it is rejected before it is expanded.
+    """
     if len(data) < MAGIC_SIZE + CHUNK_HEADER or bytes(data[:MAGIC_SIZE]) != MAGIC:
         raise LzBitmapError("not an LZBITMAP buffer")
     out = bytearray()
@@ -175,8 +181,12 @@ def decompress(data):
             raise LzBitmapError("LZBITMAP chunk length %d is outside the buffer" % length)
         if decmp_length > MAX_DECMP_CHUNK:
             raise LzBitmapError("LZBITMAP chunk claims %d bytes" % decmp_length)
+        if expected is not None and len(out) + decmp_length > expected:
+            raise LzBitmapError("LZBITMAP output exceeds the expected %d bytes" % expected)
         end = pos + length
         if decmp_length == 0:
+            if expected is not None and len(out) != expected:
+                raise LzBitmapError("LZBITMAP decoded to %d bytes, expected %d" % (len(out), expected))
             return bytes(out)
         if decmp_length + CHUNK_HEADER == length:
             out += data[pos + CHUNK_HEADER:end]

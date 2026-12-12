@@ -93,7 +93,7 @@ def _chunk(payload, expected, kind):
         out = payload[1:]           # one marker byte; apfs-fuse treats it as 0xCC/0xFF
     elif kind == 'lzbitmap':
         if first == 0x5A:
-            out = lzbitmap.decompress(payload)
+            out = lzbitmap.decompress(payload, expected)
         elif (first & 0x0F) == 0x0F:
             out = payload[1:]
         else:
@@ -146,7 +146,6 @@ def _decompress_rsrc(ctype, size, fork):
     if not fork:
         raise DecmpfsError("compressed file has no resource fork")
     count = (size + CHUNK - 1) // CHUNK
-    out = bytearray(size)
 
     if ctype == TYPE_ZLIB_RSRC:
         data_offset = struct.unpack_from('>I', fork, 0)[0]
@@ -156,6 +155,9 @@ def _decompress_rsrc(ctype, size, fork):
         entries = struct.unpack_from('<I', fork, base)[0]
         if entries < count:
             raise DecmpfsError("resource fork has %d zlib chunks, the file needs %d" % (entries, count))
+        if base + 4 + 8 * count > len(fork):
+            raise DecmpfsError("resource fork table is truncated")
+        out = bytearray(size)
         for k in range(count):
             off, length = struct.unpack_from('<II', fork, base + 4 + 8 * k)
             if length > MAX_CHUNK:
@@ -168,6 +170,7 @@ def _decompress_rsrc(ctype, size, fork):
         return bytes(out)
 
     offsets = _chunk_table_offsets(fork, count)
+    out = bytearray(size)
     if ctype == TYPE_LZVN_RSRC:
         kind = 'lzvn'
     elif ctype == TYPE_LZFSE_RSRC:

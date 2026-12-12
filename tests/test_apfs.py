@@ -201,6 +201,21 @@ class LZBitmap(unittest.TestCase):
                           bitmaps=[(0xFF, 0)] * 12)
         self.assertEqual(lzbitmap.decompress(zbm_stream(chunk)), b'01234567' * 4)
 
+    def test_repetition_count_overflow_is_rejected(self):
+        # Number 3, then more 0xF nibbles than a uint16 count can hold.
+        chunk = zbm_chunk(16, data=b'0123456789abcdef', meta_3=b'\xf3' + b'\xff' * 3000 + b'\x00',
+                          bitmaps=[(0xFF, 0)] * 12)
+        with self.assertRaises(lzbitmap.LzBitmapError):
+            lzbitmap.decompress(zbm_stream(chunk))
+
+    def test_expected_output_bounds_each_chunk(self):
+        data = b'0123456789abcdef'
+        chunk = _u24(6 + len(data)) + _u24(len(data)) + data
+        stream = zbm_stream(chunk)
+        self.assertEqual(lzbitmap.decompress(stream, len(data)), data)
+        with self.assertRaises(lzbitmap.LzBitmapError):
+            lzbitmap.decompress(stream, len(data) - 1)
+
     def test_rejects_bad_magic_and_truncation(self):
         with self.assertRaises(lzbitmap.LzBitmapError):
             lzbitmap.decompress(b'ZBM\x08' + _u24(6) + _u24(0))
@@ -298,6 +313,16 @@ class Decmpfs(unittest.TestCase):
         block = b'\xff' + data
         fork = struct.pack('<II', 8, 8 + len(block)) + block
         self.assertEqual(decmpfs.decompress(cmpf(14, len(data)), fork), data)
+
+    def test_absurd_size_is_rejected_before_allocating(self):
+        block = b'\xffx'
+        fork = struct.pack('<II', 8, 8 + len(block)) + block
+        with self.assertRaises(decmpfs.DecmpfsError):
+            decmpfs.decompress(cmpf(14, 1 << 62), fork)
+        # type 4 shares the path: data offset, chunk count, one table entry, then the chunk
+        fork = struct.pack('>I', 0) + struct.pack('<I', 1) + struct.pack('<II', 8, 2) + block
+        with self.assertRaises(decmpfs.DecmpfsError):
+            decmpfs.decompress(cmpf(4, 1 << 62), fork)
 
     def test_dataless(self):
         self.assertEqual(decmpfs.decompress(cmpf(0x80000001, 0)), b'')
