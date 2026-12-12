@@ -9,6 +9,7 @@ import plistlib
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -285,6 +286,49 @@ class RootfsNative(unittest.TestCase):
             stamp = os.path.getmtime(ws.p('rootfs/System/Library/xpc/launchd.plist'))
             dualboot._prepare_rootfs_native(ws, None, dmg=image)
             self.assertEqual(os.path.getmtime(ws.p('rootfs/System/Library/xpc/launchd.plist')), stamp)
+
+
+class TicketRequest(unittest.TestCase):
+    """The setup chain uses the Erase identity, so its ticket must be requested for that identity too."""
+
+    def prepare(self, tmp, state):
+        ws = FakeWorkspace(tmp, state)
+        ws.profile = {'product_types': ['j181ap'], 'build': '24B119', 'board': 'j181ap'}
+        os.makedirs(ws.p('out'))
+        os.makedirs(ws.p('build/ipsw/Firmware/all_flash'))
+        open(ws.p('build/ipsw/BuildManifest.plist'), 'wb').close()
+        open(ws.p('build/ipsw/Firmware/all_flash/sep-firmware.j181.RELEASE.im4p'), 'wb').close()
+        open(ws.p('out/apticket.im4m'), 'wb').close()
+        open(ws.p('out/rsep.img4'), 'wb').close()
+        precheck = types.SimpleNamespace(apple_build=lambda *a: None)
+        calls = []
+
+        def run(*args, **kw):
+            calls.append(args)
+            return mock.Mock(returncode=0, stdout='', stderr='')
+
+        with mock.patch.dict(sys.modules, {'precheck': precheck}), \
+             mock.patch.object(dualboot, 'run', side_effect=run), \
+             mock.patch.object(dualboot, 'irec_query', return_value={'NONC': 'aa', 'SNON': 'bb', 'ECID': '0x1'}), \
+             mock.patch.object(dualboot, 'ticket_matches_device', return_value=True):
+            dualboot.prepare_tickets(ws)
+        return ws, calls
+
+    def test_requests_the_erase_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws, calls = self.prepare(tmp, {})
+            self.assertTrue(calls)
+            self.assertIn('get_apticket.py', calls[0][1])
+            self.assertEqual(calls[0][calls[0].index('--behavior') + 1], 'Erase')
+            self.assertEqual(ws.state['ticket_behavior'], 'Erase')
+
+    def test_reuses_only_an_erase_ticket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, calls = self.prepare(tmp, {'ticket_build': '24B119', 'ticket_behavior': 'Erase'})
+            self.assertEqual(calls, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            _, calls = self.prepare(tmp, {'ticket_build': '24B119', 'ticket_behavior': 'Update'})
+            self.assertTrue(calls)
 
 
 class NativeStream(unittest.TestCase):

@@ -760,13 +760,18 @@ def prepare_tickets(ws):
         ws.state['chain_build'] = chain_build
         ws.state['chain_ipsw'] = chain_ipsw
         ws.save()
+    # The setup chain is built from the Erase identity (osbcfg, mk_chain), so the ticket must be too: an Update
+    # ticket carries different RestoreRamDisk/RestoreTrustCache digests and iBoot rejects the chain at bootx.
+    behavior = 'Erase'
     if (os.path.exists(ws.p('out/apticket.im4m')) and os.path.exists(ws.p('out/rsep.img4')) and
             ws.state.get('ticket_build') == chain_build and
+            ws.state.get('ticket_behavior') == behavior and
             ticket_matches_device(ws.p('out/apticket.im4m'), irec_query())):
         return
     say("TSS: requesting an APTicket for this phone from Apple ...")
     r = run(sys.executable, os.path.join(LIB, 'get_apticket.py'), manifest,
-            ws.p('out/apticket.im4m'), '--board', ws.profile['board'], check=False, capture=True)
+            ws.p('out/apticket.im4m'), '--board', ws.profile['board'], '--behavior', behavior,
+            check=False, capture=True)
     if r.returncode or not os.path.exists(ws.p('out/apticket.im4m')):
         die("TSS request failed\n" + (r.stdout + r.stderr)[-800:])
     if not sep:
@@ -774,6 +779,7 @@ def prepare_tickets(ws):
     run(sys.executable, os.path.join(LIB, 'mkimg4.py'), sep[0], ws.p('out/apticket.im4m'), ws.p('out/rsep.img4'),
         '--tag', 'rsep', capture=True)
     ws.state['ticket_build'] = chain_build
+    ws.state['ticket_behavior'] = behavior
     ws.save()
 
 def chain_ipsw(ws):
