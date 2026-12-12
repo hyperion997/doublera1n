@@ -1,4 +1,6 @@
-"""Tests for the UART boot-failure helpers in lib/common.py."""
+"""Tests for the UART boot-failure helpers in lib/common.py and the bootx USB watch in lib/boot_chain.py."""
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -73,6 +75,81 @@ class NoUartSource(unittest.TestCase):
                 self.assertEqual(ser.buf, b'')
                 ser.close()
             self.assertTrue(os.path.exists(log))
+
+
+class Breadcrumbs(unittest.TestCase):
+    TRACE = b'<COMMIT> <BOOT> 30010(73657000) 3000c(rkrn) 40040006 4003000e(0) <COMMIT>'
+
+    def test_tokens_keep_order_and_details(self):
+        toks = common.decode_breadcrumbs(self.TRACE)
+        self.assertEqual(toks[:3], ['<COMMIT>', '<BOOT>', '30010(73657000)'])
+        self.assertIn('3000c(rkrn)', toks)
+        self.assertEqual(toks[-1], '<COMMIT>')
+
+    def test_report_names_the_stage_order_and_known_ids(self):
+        lines = common.breadcrumbs_report(self.TRACE)
+        self.assertIn('7 tokens', lines[0])
+        self.assertIn('last <COMMIT>', lines[0])
+        self.assertTrue(any('40040006' in l and 'CSEC' in l for l in lines))
+        self.assertTrue(any('4003000e' in l for l in lines))
+
+    def test_report_wraps_inside_the_width(self):
+        raw = b' '.join(b'%x(%x)' % (0x30000 + i, i) for i in range(120))
+        lines = common.breadcrumbs_report(raw, width=80)
+        self.assertGreater(len(lines), 5)
+        self.assertTrue(all(len(l) <= 80 for l in lines[1:]), max(len(l) for l in lines[1:]))
+
+    def test_empty_and_garbage_are_an_empty_report(self):
+        self.assertEqual(common.breadcrumbs_report(b''), ['boot-breadcrumbs: <empty>'])
+        self.assertEqual(common.breadcrumbs_report(b'\x00\xff'), ['boot-breadcrumbs: <empty>'])
+
+
+class BootxWatch(unittest.TestCase):
+    """watch_usb() reads the USB transitions after bootx: a refused boot never drops the device."""
+
+    def watch(self, presence, timeout=30.0):
+        import boot_chain
+        seq = list(presence)
+
+        def fake_present():
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+
+        clock = [0.0]
+
+        class FakeTime:
+            @staticmethod
+            def time(): return clock[0]
+
+            @staticmethod
+            def sleep(s): clock[0] += s
+
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'present', side_effect=fake_present), \
+             mock.patch.object(boot_chain, 'time', FakeTime), \
+             contextlib.redirect_stdout(out):
+            left, back = boot_chain.watch_usb(timeout=timeout)
+        self.log = out.getvalue()
+        return left, back
+
+    def test_never_dropping_means_iBoot_refused_before_the_jump(self):
+        left, back = self.watch([True])
+        self.assertIsNone(left)
+        self.assertIsNone(back)
+        self.assertNotIn('USB dropped', self.log)
+
+    def test_drop_without_return_means_the_kernel_took_over(self):
+        left, back = self.watch([True, False])
+        self.assertIsNotNone(left)
+        self.assertIsNone(back)
+        self.assertIn('USB dropped', self.log)
+
+    def test_return_needs_two_consecutive_hits(self):
+        # a single descriptor read during iBoot teardown must not be reported as an arrival
+        left, back = self.watch([True, False, True, False, True, True])
+        self.assertIsNotNone(left)
+        self.assertIsNotNone(back)
+        self.assertGreater(back, left)
+        self.assertIn('USB back', self.log)
 
 
 class Nonce(unittest.TestCase):

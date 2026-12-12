@@ -769,6 +769,48 @@ def rdsetup_stage(buf):
             stage = s
     return stage
 
+# iBoot's `getenv boot-breadcrumbs` value. iBEC writes it with two printf shapes (the writer pair at
+# 0xf4b74 / 0xf4ccc): `%x ` for a bare event id and `%x(%x) ` for an id with a detail word, where the
+# detail is a number for register faults and a four-character image tag ('rkrn', 'rdsk', ...) for payloads.
+# Stage markers are written separately as `<%s> `: BOOT / COMMIT / DONE.
+# Only these two ids are attributed; the rest stay raw so a wrong guess cannot hide the real tail.
+CRUMB_EVENTS = {
+    0x40040006: 'manifest property compare failed (CSEC path, iBEC 0x25c9c)',
+    0x4003000e: 'boot abort (source not identified)',
+}
+
+def decode_breadcrumbs(raw):
+    """Tokenise a boot-breadcrumbs value. Unknown text is skipped, the token order is preserved."""
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode('latin1')
+    return re.findall(r'<[^<>]{1,16}>|[0-9a-fA-F]{4,16}(?:\([^)]{0,24}\))?', raw)
+
+def breadcrumbs_report(raw, width=110):
+    """Printable lines for a boot-breadcrumbs value: token count, stage order, the wrapped token stream
+    and the ids this build can name. The last `<...>` marker is the interesting one - `<COMMIT>` with no
+    later marker means iBoot finished validating and never wrote a BOOT for the jump."""
+    toks = decode_breadcrumbs(raw)
+    if not toks:
+        return ['boot-breadcrumbs: <empty>']
+    stages = [t for t in toks if t.startswith('<')]
+    lines = [f"boot-breadcrumbs: {len(toks)} tokens, "
+             f"stages {' '.join(stages) or 'none'}, last {stages[-1] if stages else toks[-1]}"]
+    cur = '  '
+    for t in toks:
+        if len(cur) + len(t) + 1 > width:
+            lines.append(cur)
+            cur = '    '
+        cur += t + ' '
+    if cur.strip():
+        lines.append(cur.rstrip())
+    known = {}
+    for t in toks:
+        m = re.match(r'([0-9a-fA-F]{4,16})(?:\(|$)', t)
+        if m and int(m.group(1), 16) in CRUMB_EVENTS:
+            known[int(m.group(1), 16)] = CRUMB_EVENTS[int(m.group(1), 16)]
+    lines += [f"  {v:x} = {why}" for v, why in known.items()]
+    return lines
+
 # ----------------------------------------------------------------------------------------------- ticket from UART
 def parse_ticket(log_bytes):
     """Rebuild the APTicket rdsetup dumped as 'TKT <off> <hex> <crc32>' lines (CRC-checked, several passes).

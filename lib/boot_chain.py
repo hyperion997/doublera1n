@@ -31,7 +31,8 @@ OPTIONAL = {'WCH.img4',              # wireless-charging firmware: iPads have no
 # already has the right trusted-cache image in both modes.
 # What MobileDevice/pymobiledevice3 set before bootx for a restore ramdisk. rd=md0 is the ramdisk root
 # device; without it the kernel panics for lack of a root device, and -restore is needed by seputil.
-RESTORE_BOOT_ARGS = 'rd=md0 nand-enable-reformat=1 -progress -restore'
+# -v puts a kernel panic on the framebuffer: with no UART it is the only way to read one.
+RESTORE_BOOT_ARGS = 'rd=md0 nand-enable-reformat=1 -progress -restore -v debug=0x2014e'
 
 TARGET_ECID = None                  # set from the pwned-DFU identity in main(); guards the iBSS->iBEC handoff
 
@@ -67,7 +68,7 @@ def getenv(name, timeout=5000):
     d = recovery()
     try:
         d.ctrl_transfer(0x40, 0, 0, 0, f'getenv {name}'.encode() + b'\0', timeout)
-        reply = d.ctrl_transfer(0xC0, 0, 0, 0, 255, timeout)
+        reply = d.ctrl_transfer(0xC0, 0, 0, 0, 4096, timeout)   # boot-breadcrumbs alone is >1 KB
         return bytes(reply).split(b'\0')[0]
     except usb.core.USBError:
         return None
@@ -79,7 +80,7 @@ def ibec_up():
     return bool(getenv('ramdisk-size'))
 
 def show_env(names):
-    """print iBoot's own view of a failed bootx (the boot-breadcrumbs value is the failure code)"""
+    """print iBoot's own view of a failed bootx"""
     for name in names:
         v = getenv(name)
         if v is None:
@@ -87,6 +88,57 @@ def show_env(names):
             continue
         text = ''.join(chr(c) if 32 <= c < 127 else f'\\x{c:02x}' for c in v)
         print(f"   {name} = {text[:160]}", flush=True)
+
+def show_crumbs():
+    """print boot-breadcrumbs decoded: after a refused bootx it is the only trace iBoot leaves over USB"""
+    raw = getenv('boot-breadcrumbs')
+    if raw is None:
+        print("   boot-breadcrumbs = <rejected>", flush=True)
+        return
+    for line in common.breadcrumbs_report(raw):
+        print("   " + line, flush=True)
+
+def present():
+    """the target device in Recovery/Restore mode (serial answers), not a half-torn-down re-enumeration"""
+    d = usb.core.find(idVendor=0x05ac, idProduct=0x1281)
+    if d is None:
+        return False
+    try:
+        serial = d.serial_number or ''
+        m = re.search(r'\bECID:([0-9a-f]+)\b', serial, re.I)
+        return ('CPID:8030' in serial and
+                (TARGET_ECID is None or (m and int(m.group(1), 16) == TARGET_ECID)))
+    except (ValueError, usb.core.USBError):
+        return False
+    finally:
+        usb.util.dispose_resources(d)
+
+def watch_usb(timeout=30.0, step=0.05):
+    """After bootx the device either stays (iBoot refused and never jumped) or leaves USB for a while
+    (iBoot jumped). Returns (left, back) in seconds after bootx; left=None means it never left.
+    Polling at 50 ms matters: a refused bootx and a panic-and-return both end at the Recovery prompt,
+    but only the second one drops USB first."""
+    t0 = time.time()
+    left = back = None
+    seen = 0
+    while time.time() - t0 < timeout:
+        try:
+            here = present()
+        except usb.core.USBError:
+            here = False                   # mid-reset the device reads as absent, which is the answer
+        if not here:
+            seen = 0
+            if left is None:
+                left = time.time() - t0
+                print(f"   +{left:5.2f}s  USB dropped - iBoot is jumping", flush=True)
+        elif left is not None:
+            seen += 1
+            if seen >= 2:                  # two hits: a transient descriptor read is not an arrival
+                back = time.time() - t0
+                print(f"   +{back:5.2f}s  USB back", flush=True)
+                break
+        time.sleep(step)
+    return left, back
 
 def wait_ibec(timeout=20):
     """iBEC answers getenv ramdisk-size; wait for it instead of trusting a fixed sleep after `go`."""
@@ -206,21 +258,27 @@ def stages_from_firmware():
     ok, err = common.irec_command('bootx', may_disconnect=True, boot_args=boot_args)
     if not ok:
         print(f"   bootx: {err}", flush=True)
-    time.sleep(10)
-    d = usb.core.find(idVendor=0x05ac, idProduct=0x1281)
-    if d:
-        try:
-            back = 'CPID:8030' in (d.serial_number or '')
-        except (ValueError, usb.core.USBError):
-            back = False
-        usb.util.dispose_resources(d)
-        if back:
-            print("   iBoot is back at the Recovery prompt - environment after bootx:", flush=True)
-            show_env(('boot-breadcrumbs', 'boot-args', 'tc-path', 'loadaddr', 'filesize',
-                      'ramdisk-size', 'build-version', 'panic'))
-            q = common.irec_query() or {}
-            sys.exit("!! bootx returned to the Recovery prompt "
-                     f"(NONC {str(q.get('NONC', '?'))[:16]}...) - iBoot rejected the boot (see UART hash lines)")
+    left, back = watch_usb()
+    if left is None:
+        print("   verdict: USB never dropped - iBoot refused bootx before the jump", flush=True)
+    elif back is None:
+        print("   verdict: USB stayed down - iBoot jumped (read [rdsetup]/panic text on the screen)", flush=True)
+    else:
+        print(f"   verdict: jumped at +{left:.2f}s, USB back at +{back:.2f}s", flush=True)
+    # A return means either iBoot refused (Recovery) or the kernel reached the restore ramdisk (Restore).
+    q = (common.irec_query() or {}) if (left is None or back is not None) else {}
+    if not q and back is not None:         # Restore mode needs a moment before it answers
+        time.sleep(3)
+        q = common.irec_query() or {}
+    if left is None or (back is not None and q.get('MODE') != 'Restore'):
+        print("   iBoot is at the Recovery prompt - environment after bootx:", flush=True)
+        show_crumbs()
+        show_env(('boot-args', 'tc-path', 'loadaddr', 'filesize', 'ramdisk-size',
+                  'build-version', 'panic'))
+        sys.exit("!! bootx did not start the kernel "
+                 f"(NONC {str(q.get('NONC', '?'))[:16]}...) - iBoot rejected the boot")
+    if back is not None:
+        print("   the kernel took over - the device is in Restore mode", flush=True)
     try:
         os.remove(NEEDS_PWN)             # the kernel took over: the next chain starts from a fresh pwn
     except FileNotFoundError:
