@@ -4,6 +4,7 @@ usbliter8ctl boot iBSS.raw -> iBEC.img4 + go -> firmware... -> ramdisk -> device
 -> kernel -> bootx.  Unlike `irecovery -c`, every command is sent with a control transfer whose STALL
 (= iBoot rejected the command) is detected; the chain stops before bootx on any failure."""
 import os, re, subprocess, sys, time
+import hashlib
 import usb.core
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -188,6 +189,12 @@ def send_ibec():
         sys.exit("!! iBEC did not answer getenv ramdisk-size - the go/firmware handoff failed\n"
                  "   put the phone back into pwned DFU and retry")
     print("   iBEC is up", flush=True)
+    # Prove which payload is answering: the patched iBoot carries a tagged build string, and any crumb
+    # already in the buffer before the first upload is stale (left by iBSS or an earlier iBEC attempt).
+    print(f"   iBEC build-version: {getenv('build-version')}", flush=True)
+    crumbs = getenv('boot-breadcrumbs') or ''
+    print(f"   breadcrumbs before firmware: {len(crumbs)} bytes"
+          f"{' - 40040006 ALREADY PRESENT' if '40040006' in crumbs else ''}", flush=True)
     # bring the display up in iBEC so the kernel gets a framebuffer and -v is visible
     d = recovery()
     try:
@@ -217,6 +224,13 @@ def main():
             send_ibec()
         return stages_from_firmware()
     if q.get('MODE') != 'DFU' or 'usbliter8' not in q.get('PWND', ''): sys.exit("device not in pwned DFU")
+    print(f"   chain dir {C}", flush=True)
+    for f in ('iBSS.raw', 'iBEC.img4'):
+        p = os.path.join(C, f)
+        try:
+            print(f"   {f:10s} {hashlib.sha256(open(p, 'rb').read()).hexdigest()[:16]}", flush=True)
+        except FileNotFoundError:
+            print(f"   {f:10s} missing", flush=True)
     try:
         os.remove(NEEDS_PWN)             # a fresh pwned-DFU boot starts a clean iBSS/iBEC
     except FileNotFoundError:

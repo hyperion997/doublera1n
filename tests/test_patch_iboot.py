@@ -117,13 +117,15 @@ class SecurityMode(unittest.TestCase):
         struct.pack_into('<I', d, 0x44, 0x79000000 | (0x34 << 10) | (rn << 5) | rt)   # strh wt,[xn,#0x68]
         struct.pack_into('<I', d, 0x48, 0x94000001)                     # bl sec_getter
         struct.pack_into('<I', d, 0x4C, 0x79000000 | (0x35 << 10) | (rn << 5) | rt)   # strh wt,[xn,#0x6a]
-        for at, lo, hi in ((0x80, 0x524F, 0x4350), (0xC0, 0x4543, 0x4353)):   # CPRO, CSEC
+        for at, lo, hi, err in ((0x80, 0x524F, 0x4350, 0x11001660),    # CPRO, add w0,w19,#5
+                                (0xC0, 0x4543, 0x4353, 0x11001A60)):    # CSEC, add w0,w19,#6
             struct.pack_into('<I', d, at, 0x52800000 | (lo << 5))
             struct.pack_into('<I', d, at + 4, 0x72800000 | (1 << 21) | (hi << 5))
             struct.pack_into('<I', d, at + 8, 0xF94017E1)               # ldr x1,[sp,#0x28]
             struct.pack_into('<I', d, at + 12, self.bl(at + 12, 0x180))
             struct.pack_into('<I', d, at + 16, 0xAA0003F4)              # mov x20,x0
             struct.pack_into('<I', d, at + 20, 0x34000000 | (((0x180 - at - 20) >> 2) << 5))
+            struct.pack_into('<I', d, at + 24, err)                     # crumb id, then the logger
         struct.pack_into('<I', d, 0x180, 0xD503201F)                    # success epilogue
         return d
 
@@ -145,6 +147,13 @@ class SecurityMode(unittest.TestCase):
                              0x14000000 | (((0x180 - site) >> 2) & 0x3FFFFFF))
             self.assertNotEqual(struct.unpack_from('<I', d, site)[0] >> 24, 0x34)   # not a cbz
 
+    def test_failure_sites_jump_to_success_too(self):
+        d = self.make()
+        patch_iboot.patch_security_props(d, [])
+        for site in (0x98, 0xD8):
+            self.assertEqual(struct.unpack_from('<I', d, site)[0],
+                             0x14000000 | (((0x180 - site) >> 2) & 0x3FFFFFF))
+
     def test_missing_pair_fails_loudly(self):
         d = self.make()
         struct.pack_into('<I', d, 0x48, 0xD503201F)   # no BL before the second store
@@ -156,6 +165,25 @@ class SecurityMode(unittest.TestCase):
         struct.pack_into('<I', d, 0xC0 + 20, 0xD503201F)   # CSEC compare no longer branches
         with self.assertRaises(SystemExit):
             patch_iboot.patch_security_props(d, [])
+
+
+class BuildTag(unittest.TestCase):
+    """The patched iBoot advertises a tagged build string so the running payload is provable."""
+
+    def test_every_build_string_is_tagged_in_place(self):
+        d = bytearray(b'\0' * 0x40)
+        msg = b'mBoot-20457.42.5\0'
+        d[0x10:0x10 + len(msg)] = msg
+        d[0x28:0x28 + len(msg)] = msg
+        log = []
+        patch_iboot.tag_build_version(d, log)
+        self.assertEqual(bytes(d[0x10:0x10 + len(msg)]), b'mBoot-20457.42.X\0')
+        self.assertEqual(bytes(d[0x28:0x28 + len(msg)]), b'mBoot-20457.42.X\0')
+        self.assertIn('2 version string', log[0])
+
+    def test_missing_build_string_fails_loudly(self):
+        with self.assertRaises(SystemExit):
+            patch_iboot.tag_build_version(bytearray(b'\0' * 0x40), [])
 
 
 class ManifestProps(unittest.TestCase):

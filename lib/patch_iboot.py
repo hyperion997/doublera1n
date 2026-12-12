@@ -12,7 +12,7 @@ Optional: --local/--clear-remote (behave like a NAND boot), --no-autoboot, --rd-
           --kpf (in-RAM patching of kernel/TXM/SPTM before the jump to the kernel, see kpf.py)
 Usage: patch_iboot.py in.raw out.raw [--boot-args "..."] [--no-fsboot]
 """
-import argparse, os, struct, sys
+import argparse, os, re, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kpf as _layout   # set_layout / handler_size / TEXT_END
 
@@ -177,8 +177,31 @@ def patch_security_props(d, log):
         raise SystemExit(f"security props: bool branches {[(hex(a), hex(b)) for a, b in bools]}")
     for site, target in bools:
         p32(d, site, 0x14000000 | (((target - site) >> 2) & 0x3FFFFFF))   # cbz w0,success -> b success
+        # second guard: the mismatch branch builds the crumb id then calls the non-returning logger.
+        # If anything ever falls through the rewritten branch, jump to success at the id site too.
+        w = u32(d, site + 4)
+        if w not in (0x11001660, 0x11001A60):    # add w0,w19,#5 / #6
+            raise SystemExit(f"security props: no crumb id after bool branch 0x{site:x} (0x{w:08x})")
+        p32(d, site + 4, 0x14000000 | (((target - (site + 4)) >> 2) & 0x3FFFFFF))
     log.append("CPRO/CSEC     @%s: compare branches -> accepted (ticket bools win)" %
                ','.join(f"0x{s:x}" for s, _ in bools))
+
+def tag_build_version(d, log):
+    """Stamp the patched image: the last character of its embedded build string becomes 'X'.
+
+    `getenv build-version` is iBoot's own banner, so the iBEC's answer after `go` proves which payload is
+    executing.  A stock iBoot (stale upload, wrong chain dir) still reports Apple's version; this one
+    reports e.g. `mBoot-20457.42.X`.  Same length, so the header layout does not move.
+    """
+    n = 0
+    for m in re.finditer(rb'mBoot-[0-9A-Za-z.]+', bytes(d)):
+        o = m.end() - 1
+        if d[o] != ord('X'):
+            d[o] = ord('X')
+            n += 1
+    if not n:
+        raise SystemExit("build tag: no mBoot- version string")
+    log.append(f"build tag     : {n} version string(s) -> ...X")
 
 # ---------------------------------------------------------------- 1d. manifest property compare
 def patch_manifest_props(d, log):
@@ -418,6 +441,7 @@ def main():
     patch_digest_verify(d, log)
     patch_security_props(d, log)
     patch_manifest_props(d, log)
+    tag_build_version(d, log)
     slot = patch_bootargs(d, a.boot_args, log)
     if not a.no_fsboot: patch_fsboot_cmd(d, log)
     if a.local and not a.clear_remote: patch_local_boot(d, log)
