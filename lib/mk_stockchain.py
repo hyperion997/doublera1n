@@ -19,6 +19,12 @@ Built self-contained from the current inputs (patched iBoot, signed SEP, mode-sp
 cache, chain IPSW stock payloads): it never reuses build/chain, so a stale or wrong-mode chain cannot leak in.
 Every component is retagged to the restore fourcc (the kernel is `krnl` on disk but `rkrn` in the boot
 manifest); an untagged image is rejected at bootx with 0x40040006 before the bypasses are even consulted.
+
+OSB_KERNEL_IPSW=<dir> takes the kernel and DeviceTree from that tree instead of OSB_IPSW - the same-build
+arm (`dualboot.py parts --build <device build>`): the device's own kernel under the borrowed ticket, with
+every firmware payload still from the signed chain.  Pointing the whole build at the device's tree instead
+would also pull its AOP/StaticTrustCache in, and those digests do not match the borrowed ticket, so
+chaincheck rightly refuses to send the result.
 """
 import os, shutil, sys
 from pyimg4 import IM4P, IM4M, IMG4, IM4PData, Compression
@@ -53,6 +59,15 @@ def retag(im4p, fourcc):
     if fourcc:
         im4p.fourcc = fourcc
 
+def src_dir(fourcc):
+    """The tree a component's bytes come from.  OSB_KERNEL_IPSW (the device's own build) supplies only the
+    kernel/DeviceTree - the one-variable same-build arm; all firmware stays on the signed chain's tree, whose
+    payloads are the ones the borrowed ticket actually digests."""
+    override = os.environ.get('OSB_KERNEL_IPSW')
+    if override and fourcc in ('rkrn', 'rdtr'):
+        return override
+    return osbcfg.IPSW
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     mode = mode_of(argv)
@@ -74,8 +89,11 @@ def main(argv=None):
     # start clean: a TXM/SPTM/WCH left from an earlier chain build would otherwise be sent again
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
+    if os.environ.get('OSB_KERNEL_IPSW'):
+        print(f"  kernel/DeviceTree from {os.environ['OSB_KERNEL_IPSW']} (device build), "
+              f"firmware from {osbcfg.IPSW}")
     for src, out, fourcc in osbcfg.firmware():
-        p = IM4P(open(os.path.join(osbcfg.IPSW, src), 'rb').read())
+        p = IM4P(open(os.path.join(src_dir(fourcc), src), 'rb').read())
         if fourcc == 'rkrn':
             # keep Apple's kernel bytes: the ticket digest covers Apple's own rkrn im4p, and the stock arm
             # exists to test the bypass on the ramdisk/trust cache/iBEC, not on a repacked kernel
@@ -92,7 +110,7 @@ def main(argv=None):
     shutil.copy2(MIN_IBOOT, os.path.join(OUT, 'iBSS.raw'))
     shutil.copy2(osbcfg.out('rsep.img4'), os.path.join(OUT, 'SEP.img4'))
     # stock DeviceTree content, restore fourcc (the `devicetree` upload uses rdtr, not Apple's file tag dtre)
-    dt = IM4P(open(osbcfg.ipsw('DeviceTree'), 'rb').read()); dt.fourcc = 'rdtr'
+    dt = IM4P(open(os.path.join(src_dir('rdtr'), osbcfg.comp('DeviceTree')), 'rb').read()); dt.fourcc = 'rdtr'
     sign(dt, 'DeviceTree.img4')
     if all_stock:
         sign(IM4P(open(osbcfg.ipsw('RestoreRamDisk'), 'rb').read()), 'RestoreRamdisk.img4')

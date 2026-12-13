@@ -41,6 +41,28 @@ class Retag(unittest.TestCase):
         self.assertEqual(p.fourcc, 'krnl')
 
 
+class SrcDir(unittest.TestCase):
+    """OSB_KERNEL_IPSW supplies only the kernel/DeviceTree; firmware stays on the signed chain's tree,
+    because the borrowed ticket digests that tree's payloads (the device build's AOP/StaticTrustCache
+    would fail chaincheck under it)."""
+
+    def test_kernel_and_devicetree_come_from_the_override(self):
+        with mock.patch.dict(os.environ, {'OSB_KERNEL_IPSW': r'C:\parts\24B119'}):
+            self.assertEqual(mk_stockchain.src_dir('rkrn'), r'C:\parts\24B119')
+            self.assertEqual(mk_stockchain.src_dir('rdtr'), r'C:\parts\24B119')
+
+    def test_firmware_stays_on_the_chain_tree(self):
+        with mock.patch.dict(os.environ, {'OSB_KERNEL_IPSW': r'C:\parts\24B119'}):
+            for fourcc in ('anef', 'aopf', 'trst', 'trxm', None):
+                self.assertEqual(mk_stockchain.src_dir(fourcc), mk_stockchain.osbcfg.IPSW)
+
+    def test_no_override_means_everything_from_the_chain_tree(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop('OSB_KERNEL_IPSW', None)
+            for fourcc in ('rkrn', 'rdtr', 'aopf'):
+                self.assertEqual(mk_stockchain.src_dir(fourcc), mk_stockchain.osbcfg.IPSW)
+
+
 class Inputs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
