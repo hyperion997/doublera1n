@@ -258,6 +258,22 @@ export OSB_KERNEL_IPSW="$HOME/dualboot-work/ipsw-parts/<the directory it printed
 same `ipsw-parts/` cache `prepare_tickets` does, so the second byte fetched is the first byte reused. A build that
 is not on ipsw.me or AppleDB takes `--ipsw <URL>`.
 
+**Naming an arm.** `mk_stockchain.py` leaves each experiment beside the last one (`chain-stock-whole24B119`,
+`chain-stock-aop24B119`, ...). `DUALBOOT_CHAIN` boots one by name or path without rebuilding:
+
+```powershell
+$env:DUALBOOT_CHAIN = 'chain-stock-whole24B119'
+dualboot.cmd retry
+```
+
+```bash
+DUALBOOT_CHAIN=chain-stock-whole24B119 ./dualboot.sh retry
+```
+
+`retry`'s audit prints such a payload as `foreign` - a stock payload hashed from another build. Our iBEC has the
+DGST/BNCH compares patched out, so it boots; the row exists so a chain that only a stock iBoot would refuse is
+never mistaken for a stock chain. When the chain's iBEC is *not* ours, the same mismatch is a FAIL.
+
 Change one variable per run. `retry` prints `chain build` next to `device build` so a run can never be mistaken
 for the other arm.
 

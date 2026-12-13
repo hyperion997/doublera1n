@@ -154,7 +154,12 @@ def chain_needs_pwn(ws, kind):
     return os.path.exists(ws.p('build', kind, '.needs-pwn'))
 
 def setup_chain_dir():
-    """The chain build_setup_chain produced: the stock diagnostic arm or the normal modified chain."""
+    """The chain a run boots. `DUALBOOT_CHAIN` names any built arm under build/ (the same-build/A-B arms
+    mk_stockchain leaves behind, e.g. chain-stock-whole24B119) or an absolute path; `DUALBOOT_STOCK_CHAIN=1`
+    is the old shorthand for chain-stock."""
+    name = os.environ.get('DUALBOOT_CHAIN')
+    if name:
+        return name
     return 'chain-stock' if os.environ.get('DUALBOOT_STOCK_CHAIN') == '1' else 'chain'
 
 def run_boot_chain(ws, args=(), ser=None, chain_dir=None):

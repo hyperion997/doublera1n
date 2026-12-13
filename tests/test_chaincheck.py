@@ -108,6 +108,29 @@ class Analyse(unittest.TestCase):
         self.assertTrue(problems)
         self.assertIn('does not match', ' '.join(problems))
 
+    def test_a_stock_payload_from_another_build_is_accepted_when_our_ibec_is_in_the_chain(self):
+        # the same-build arms move AOP/StaticTrustCache/SEP as well as the kernel; our iBEC has the DGST
+        # compare patched out, so a foreign stock payload boots - it is only a stock iBoot that refuses it
+        self.im4m = ticket_for([('rkrn', b'apple kernel'), ('aopf', b'chain AOP'),
+                                ('ibec', b'apple ibec')])
+        write(self.ticket, self.im4m.output())
+        self.payload('iBEC.img4', 'ibec', b'... mBoot-20457.42.X ...')
+        self.payload('AOP.img4', 'aopf', b'device AOP')
+        rows, problems = chaincheck.analyse(self.chain, self.ticket)
+        self.assertFalse(problems, problems)
+        states = {r[0]: r[2] for r in rows}
+        self.assertEqual(states['AOP.img4'], 'foreign')
+
+    def test_a_foreign_stock_payload_is_still_fatal_with_a_stock_ibec(self):
+        self.im4m = ticket_for([('rkrn', b'apple kernel'), ('aopf', b'chain AOP'),
+                                ('ibec', b'apple ibec')])
+        write(self.ticket, self.im4m.output())
+        self.payload('iBEC.img4', 'ibec', b'... mBoot-20457.42.5 ...')     # not stamped ours
+        self.payload('AOP.img4', 'aopf', b'device AOP')
+        rows, problems = chaincheck.analyse(self.chain, self.ticket)
+        self.assertTrue(problems)
+        self.assertIn('digest is not the ticket digest', ' '.join(problems))
+
     def test_a_chain_without_ibss_cannot_start(self):
         self.payload('Kernelcache.img4', 'rkrn', b'apple kernel')
         os.remove(os.path.join(self.chain, 'iBSS.raw'))

@@ -18,6 +18,7 @@ Run by `dualboot.py retry` before it touches the device, and by hand when a chai
 import glob
 import hashlib
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +38,28 @@ def ticket_path(explicit=None):
 def nonce_of(im4m):
     n = getattr(im4m, 'apnonce', None)
     return bytes(n).hex() if n else ''
+
+def ibec_is_ours(chain_dir):
+    """True when the chain's iBEC carries patch_iboot.py's stamp (its embedded build string ends in X).
+
+    That matters to the digest rows: patch_digest_verify() and patch_manifest_props() make iBoot's DGST and
+    BNCH compares return success, so a stock payload hashed from another build is accepted - it is only a
+    stock iBoot that would refuse it. A chain whose iBEC is *not* ours is judged the strict way."""
+    p = os.path.join(chain_dir, 'iBEC.img4')
+    if not os.path.exists(p):
+        return False
+    try:
+        import img4compat  # noqa: F401
+        from pyimg4 import IMG4
+        payload = IMG4(_read(p)).im4p.payload
+        if payload.compression.name != 'NONE':
+            payload.decompress()
+        data = bytes(payload.data)
+    except Exception:
+        return False
+    m = re.search(rb'mBoot-[0-9A-Za-z.]+', data)
+    return bool(m) and m.group(0).upper().endswith(b'X')
+
 
 def _read(path):
     with open(path, 'rb') as f:
@@ -63,6 +86,7 @@ def analyse(chain_dir, ticket=None, strict_nonce=False):
         return [row], [f'{os.path.basename(tpath)} does not parse - rebuild the tickets']
     tags = {im.fourcc for im in im4m.images}
     ticket_nonce = nonce_of(im4m)
+    ours = ibec_is_ours(chain_dir)
     rows.append(('ticket', '-', 'ok', f'{os.path.basename(tpath)} nonce {ticket_nonce[:16]}..., '
                                      f'{len(tags)} types'))
     files = sorted(glob.glob(os.path.join(chain_dir, '*.img4')))
@@ -94,6 +118,11 @@ def analyse(chain_dir, ticket=None, strict_nonce=False):
             rows.append((name, fourcc, 'ok', 'stock payload, digest matches the ticket'))
         elif fourcc in REBUILT:
             rows.append((name, fourcc, 'patched', 'rebuilt by us - digest differs on purpose'))
+        elif ours:
+            # a stock payload from another build (the same-build arms move AOP/StaticTrustCache/SEP as well as
+            # the kernel). Our iBEC has the DGST compare patched out, so this is accepted at bootx, not refused.
+            rows.append((name, fourcc, 'foreign',
+                         'stock payload from another build - accepted by our iBEC, refused by a stock one'))
         else:
             rows.append((name, fourcc, 'FAIL', 'digest does not match the ticket (wrong build/identity?)'))
             problems.append(f'{name}: digest is not the ticket digest')

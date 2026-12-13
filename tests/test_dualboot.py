@@ -531,6 +531,14 @@ class SetupChain(unittest.TestCase):
         with mock.patch.dict(os.environ, {'DUALBOOT_STOCK_CHAIN': '1'}):
             self.assertEqual(dualboot.setup_chain_dir(), 'chain-stock')
 
+    def test_dualboot_chain_names_any_built_arm(self):
+        # the same-build A/B arms live beside chain/ and chain-stock/; naming one must not need a rebuild
+        with mock.patch.dict(os.environ, {'DUALBOOT_CHAIN': 'chain-stock-whole24B119'}):
+            self.assertEqual(dualboot.setup_chain_dir(), 'chain-stock-whole24B119')
+        with mock.patch.dict(os.environ, {'DUALBOOT_CHAIN': 'chain-stock-whole24B119',
+                                          'DUALBOOT_STOCK_CHAIN': '1'}):
+            self.assertEqual(dualboot.setup_chain_dir(), 'chain-stock-whole24B119')
+
 
 class ClearDir(unittest.TestCase):
     def test_removes_files_but_keeps_markers_and_subdirs(self):
