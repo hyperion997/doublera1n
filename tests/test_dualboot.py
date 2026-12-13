@@ -97,6 +97,58 @@ class ImagePaths(unittest.TestCase):
         self.assertEqual(dualboot._image_rel(' .Trashes '), '.Trashes')
 
 
+class PlatformHints(unittest.TestCase):
+    """Command hints have to be pasteable on the host that printed them: the Mac runs ./dualboot.sh, not
+    dualboot.cmd, and its shell says export, not $env:."""
+
+    def test_menu_cmd_is_the_hosts_launcher(self):
+        with mock.patch.object(dualboot, 'IS_WINDOWS', True):
+            self.assertEqual(dualboot.menu_cmd('retry'), 'dualboot.cmd retry')
+        with mock.patch.object(dualboot, 'IS_WINDOWS', False):
+            self.assertEqual(dualboot.menu_cmd('retry'), './dualboot.sh retry')
+
+    def test_env_cmd_speaks_the_hosts_shell(self):
+        with mock.patch.object(dualboot, 'IS_WINDOWS', True):
+            self.assertEqual(dualboot.env_cmd('OSB_KERNEL_IPSW', 'C:\\parts'),
+                             '$env:OSB_KERNEL_IPSW="C:\\parts"')
+        with mock.patch.object(dualboot, 'IS_WINDOWS', False):
+            self.assertEqual(dualboot.env_cmd('OSB_KERNEL_IPSW', '/tmp/parts'),
+                             'export OSB_KERNEL_IPSW="/tmp/parts"')
+
+    def test_py_cmd_uses_this_hosts_separator(self):
+        rel = os.path.join('lib', 'chaincheck.py')
+        for windows in (True, False):
+            with mock.patch.object(dualboot, 'IS_WINDOWS', windows):
+                self.assertTrue(dualboot.py_cmd('lib', 'chaincheck.py').endswith(' ' + rel))
+
+    def test_no_launcher_is_hard_coded_outside_the_helper(self):
+        # every hint must go through menu_cmd(); the one literal is the helper's own branch
+        src = open(os.path.join(HERE, '..', 'dualboot.py'), encoding='utf-8').read()
+        self.assertEqual(src.count("'dualboot.cmd'"), 1)
+
+
+class LauncherParity(unittest.TestCase):
+    """dualboot.cmd and dualboot.sh are one product on two hosts. An action that exists in only one of them is
+    how `retry` stayed Windows-only, so this test pins the set."""
+
+    def source(self, name):
+        with open(os.path.join(HERE, '..', name), encoding='utf-8') as f:
+            return f.read()
+
+    def test_both_launchers_forward_cli_arguments(self):
+        self.assertIn('%*', self.source('dualboot.cmd'))
+        self.assertIn('"$@"', self.source('dualboot.sh'))
+
+    def test_both_menus_offer_retry_audit_and_parts(self):
+        cmd, sh = self.source('dualboot.cmd'), self.source('dualboot.sh')
+        for action in ('retry', 'audit', 'parts'):
+            self.assertIn(action, cmd, f'dualboot.cmd lost {action}')
+            self.assertIn(action, sh, f'dualboot.sh lost {action}')
+
+    def test_the_mac_launcher_uses_the_venv_python(self):
+        self.assertIn('.venv/bin/python3', self.source('dualboot.sh'))
+
+
 class InputHelpers(unittest.TestCase):
     def test_clean_path_keeps_windows_backslashes(self):
         with mock.patch.object(dualboot, 'IS_WINDOWS', True):

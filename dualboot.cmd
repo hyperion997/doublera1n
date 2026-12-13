@@ -39,12 +39,16 @@ echo    I  Install / update 2nd Data  (installs or keeps DataB)
 echo    R  Remove 2nd Data             (phone in pwned DFU)
 echo    B  Rebuild 2nd Data artifacts
 echo    T  Retry the chain             (no re-pwn unless needed)
+echo    A  Audit the chain on disk     (no phone: tags, digests, iBSS.raw)
+echo    P  Fetch boot components       (same-build chain arm, selected iOS)
 echo    0  Quit
 echo.
 echo    Install/remove/rebuild use native APFS and sign the patched daemons
 echo    here. OSB_DAEMONS=<dir>\build\daemons reuses a daemon set instead.
 echo.
-choice /c 1234567890IRBT /n /m "   Choose: "
+choice /c 1234567890IRBTAP /n /m "   Choose: "
+if errorlevel 16 goto parts
+if errorlevel 15 goto audit
 if errorlevel 14 goto retry
 if errorlevel 13 goto rebuild
 if errorlevel 12 goto remove
@@ -87,6 +91,14 @@ goto menu
 
 :retry
 call :run retry
+goto menu
+
+:audit
+call :run audit --all
+goto menu
+
+:parts
+call :run parts
 goto menu
 
 :provision

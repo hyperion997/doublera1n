@@ -176,7 +176,15 @@ dualboot.py retry --mode remove    # same, for the remove-mode setup ramdisk
 
 ```
 lib\chaincheck.py                  # or: python lib\chaincheck.py build\chain-stock
-set DUALBOOT_STOCK_CHAIN=1         # retry against build/chain-stock
+set DUALBOOT_STOCK_CHAIN=1         # cmd.exe; PowerShell: $env:DUALBOOT_STOCK_CHAIN="1"
+```
+
+macOS uses the same commands through its own launcher, which forwards CLI arguments exactly like `dualboot.cmd`:
+
+```
+./dualboot.sh audit --all          # no phone: both chains checked against the ticket
+export DUALBOOT_STOCK_CHAIN=1      # PowerShell on Windows: $env:DUALBOOT_STOCK_CHAIN="1"
+./dualboot.sh retry
 ```
 
 A refused `bootx` leaves iBEC running, so it can be sent again immediately. Set
@@ -210,8 +218,14 @@ A payload wrapped with a different boot nonce than the ticket is reported as a n
 iBoot skips the image4 nonce and digest checks, and the chain is wrapped with whichever ticket TSS signed. Use
 `--strict-nonce` to see what a stock iBoot would do with the same chain.
 
+`dualboot.cmd audit` / `./dualboot.sh audit` runs that check on whichever workspace has a chain, with **no device
+attached**, so a chain can be vetted on the MacBook before the iPad is even plugged in. `--all` covers both
+`build/chain` and `build/chain-stock`; `--chain <name>` picks one; `--ecid` disambiguates when two workspaces
+exist (2nd Data + 2nd iOS).
+
 ```
-python lib\chaincheck.py build\chain --strict-nonce
+dualboot.cmd audit --all                 # or: python lib\chaincheck.py build\chain --strict-nonce
+./dualboot.sh audit --all                # macOS
 ```
 
 **The same-build arm.** A kernel that dies in the first second is often build skew, not a bad patch: the setup
@@ -227,6 +241,15 @@ $env:OSB_KERNEL_IPSW = "$env:USERPROFILE\dualboot-work\ipsw-parts\<the directory
 python lib\mk_stockchain.py install                  # wraps them with the existing ticket
 python lib\chaincheck.py build\chain-stock           # every payload still tagged + digest-checked
 dualboot.cmd retry
+```
+
+The MacBook runs the identical four steps:
+
+```bash
+./dualboot.sh parts --build 24B119
+export OSB_KERNEL_IPSW="$HOME/dualboot-work/ipsw-parts/<the directory it printed>"
+./dualboot.sh audit
+./dualboot.sh retry
 ```
 
 `parts` prints the exact directory and the three follow-up commands, so nothing has to be guessed. It uses the

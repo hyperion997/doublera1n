@@ -30,16 +30,39 @@ from common import (serial_source, parse_ticket, SerialFileTail,
 import common
 from apfs import reader as apfs, stage as apfs_stage
 
-def check_windows_dfu():
-    if not IS_WINDOWS:
-        return
+def check_boot_host():
+    """Preflight the tools a boot needs, on both hosts. It used to be Windows-only, which meant a Mac with a
+    broken libusb/irecovery failed deep inside the chain instead of before it."""
     bad = host_check(need_ipsw=False)
     if bad:
-        die("boot needs these Windows tools - run setup.cmd:\n      " + "\n      ".join(bad))
+        die(f"boot needs these tools - run {setup_hint()} first:\n      " + "\n      ".join(bad))
 
 def setup_hint():
     """The setup script of this host (setup.cmd on Windows, setup.sh elsewhere)."""
-    return './setup.cmd' if IS_WINDOWS else './setup.sh'
+    return './setup.cmd' if common.IS_WINDOWS else './setup.sh'
+
+def menu_cmd(*args):
+    """The menu launcher of this host. Both launchers forward CLI args, so `menu_cmd('retry')` is pasteable."""
+    base = 'dualboot.cmd' if IS_WINDOWS else './dualboot.sh'
+    return ' '.join((base, *args))
+
+def py_cmd(*rel):
+    """A repo-relative Python tool as a pasteable command, with this host's separator and interpreter.
+
+    The venv interpreter is named when it exists - `python` on a Mac is a system shim without pyimg4, and the
+    same command has to work for someone who never activated .venv."""
+    root = os.path.dirname(os.path.abspath(__file__))
+    rel = os.path.join(*rel)
+    exe = (os.path.join('.venv', 'Scripts', 'python.exe') if IS_WINDOWS
+           else os.path.join('.venv', 'bin', 'python3'))
+    exe = exe if os.path.exists(os.path.join(root, exe)) else ('python' if IS_WINDOWS else 'python3')
+    return f'{exe} {rel}'
+
+def env_cmd(name, value):
+    """Set one environment variable for the current terminal, in this host's shell."""
+    if IS_WINDOWS:
+        return f'$env:{name}="{value}"'
+    return f'export {name}="{value}"'
 
 def host_tools_message(bad):
     return f"this computer is missing tools - run {setup_hint()} first:\n      " + "\n      ".join(bad)
@@ -201,28 +224,21 @@ def wait_for_second_data(ws, ecid, timeout=300, ser=None, logpath='', label='2nd
 
 # ------------------------------------------------------------------------------------------- boot
 def cmd_boot(a):
-    check_windows_dfu()
+    check_boot_host()
     q, resume = current_device()
     ws = installed_ws(q)
     if not ws:
-        if IS_WINDOWS:
-            die(f"2nd Data is not installed for this iPhone (no workspace in {WORKROOT}).\n"
-                "    Run the install here (dualboot.cmd -> Install). It builds the APFS images and the patched daemons\n"
-                "    natively; the stock rootfs is extracted from the IPSW.")
-        die("2nd Data is not installed for this iPhone (no workspace in ~/dualboot-work).\n"
-            "    -> run: ./dualboot.py install")
+        die(f"2nd Data is not installed for this iPhone (no workspace in {WORKROOT}).\n"
+            f"    Run the install here ({menu_cmd()}). It builds the APFS images and the patched daemons\n"
+            "    natively; the stock rootfs is extracted from the IPSW.")
     if resume and chain_needs_pwn(ws, 'osbjb'):
         say("the last boot chain already sent firmware - that iBEC is not reusable; waiting for a fresh pwned DFU ...")
         q = wait_dfu(pwned=True); resume = False
     say(f"iPhone ECID {q['ECID']}  board {ws.profile['board']}  iOS {ws.profile['version']} ({ws.profile['build']})")
     sel = load_selected()
     if sel.get('board') == ws.profile['board'] and sel.get('build') and sel['build'] != ws.profile['build']:
-        if IS_WINDOWS:
-            hint = ("use Start (dualboot.cmd), it updates 2nd Data and keeps DataB. If the selection is wrong: "
-                    "dualboot.cmd -> Select iOS version.")
-        else:
-            hint = ("use Start (./boot.sh), it updates 2nd Data and keeps DataB. If the selection is wrong: "
-                    "More -> Select iOS version.")
+        hint = (f"use Start ({menu_cmd()}), it updates 2nd Data and keeps DataB. If the selection is wrong: "
+                f"{menu_cmd()} -> Select iOS version.")
         die(f"the iPhone was last seen running iOS {sel.get('version', '')} ({sel['build']}), 2nd Data is built for "
             f"{ws.profile['build']} - not booting a mismatched kernel/System. If stock iOS was updated: {hint}")
     if getattr(a, 'uart_ready', False):
@@ -331,7 +347,7 @@ def cmd_retry(a):
         die("no device on USB - plug the iPad in. Recovery, Restore and pwned DFU all answer; DFU alone does not.")
     ws = retry_workspace(q) or die(
         f"no workspace with build/{setup_chain_dir()} for ECID {q['ECID']} - build the chain first "
-        "(dualboot.cmd -> Install, once).")
+        f"(run the install from {menu_cmd()}, once).")
     mode = (q.get('MODE') or '').upper()
     say(f"ECID {q['ECID']}  MODE {mode}  PWND {(q.get('PWND') or '-')}  chain {setup_chain_dir()}")
     problems = retry_probe(ws)
@@ -350,7 +366,7 @@ def cmd_retry(a):
             say("  is the difference between a guess and a fix:")
             say("    1. hold Power + Home until the screen goes black")
             say("    2. Power + Home again until the Apple logo, then release - Recovery, not DFU")
-            say("    3. `dualboot.py retry` prints the panic and does not send anything")
+            say(f"    3. `{menu_cmd('retry')}` prints the panic and does not send anything")
             if not common.ask("send the chain now anyway?", default=False):
                 return
         say("pwned DFU - full chain, [1]-[6]")
@@ -703,9 +719,48 @@ def cmd_parts(a):
     d = precheck.fetch_parts(url, build, board, want)
     say(f"parts in {d}")
     say("build a chain from it with:")
-    say(f'   set OSB_KERNEL_IPSW={d}')
-    say("   python lib\\mk_stockchain.py install    (kernel/DT from this tree; firmware stays on the signed chain)")
-    say("   python lib\\chaincheck.py build\\chain-stock")
+    say(f'   {env_cmd("OSB_KERNEL_IPSW", d)}')
+    say(f'   {py_cmd("lib", "mk_stockchain.py")} install    '
+        '(kernel/DT from this tree; firmware stays on the signed chain)')
+    say(f'   {py_cmd("lib", "chaincheck.py")} {os.path.join("build", "chain-stock")}')
+
+def audit_workspace(ecid=None):
+    """The workspace whose chain is audited. No device is needed, so it is found on disk - and two built
+    workspaces (2nd Data + 2nd iOS) are an error rather than a guess."""
+    pattern = (ecid.lower().replace('0x', '').zfill(16) + '-*') if ecid else '*'
+    found = []
+    for d in sorted(glob.glob(os.path.join(WORKROOT, pattern))):
+        st = os.path.join(d, 'state.json')
+        if not os.path.exists(st) or os.path.basename(d).startswith(OS2_PREFIX):
+            continue
+        if any(os.path.isdir(os.path.join(d, 'build', n)) for n in ('chain', 'chain-stock')):
+            found.append((d, common.load_state(st)))
+    if not found:
+        die(f"no built chain under {WORKROOT} - run the install once, or `parts` for the same-build arm")
+    if len(found) > 1:
+        die("more than one workspace has a built chain - pass --ecid")
+    d, s = found[0]
+    return Workspace('0x' + os.path.basename(d).split('-')[0], profile_or_die(s['board'], s['build']))
+
+def cmd_audit(a):
+    """The chain on disk, checked against the ticket alone: every IM4P tag present, every stock digest equal,
+    iBSS.raw there. No phone, no upload, so it can be run on a laptop before the iPad is even plugged in."""
+    import chaincheck
+    ws = audit_workspace(a.ecid)
+    names = a.chain or (['chain', 'chain-stock'] if a.all else [setup_chain_dir()])
+    bad = 0
+    for name in names:
+        d = name if os.path.isdir(name) else ws.p('build', name)
+        if not os.path.isdir(d):
+            if a.all:
+                say(f"{name}: not built")
+                continue
+            warn(f"{name}: no chain directory at {d}")
+            bad += 1
+            continue
+        problems = chaincheck.report(d, ws.p('out/apticket.im4m'), a.strict_nonce)
+        bad += 1 if problems else 0
+    sys.exit(1 if bad else 0)
 
 def ipsw_products(path):
     """SupportedProductTypes of an IPSW's BuildManifest (iPad IPSWs are named by marketing name, not iPad12,1)."""
@@ -1588,9 +1643,7 @@ def os2_ws(ecid=None, need='ready'):
     if len(c) != 1:
         if c:
             die("more than one 2nd iOS workspace: " + ', '.join(os.path.basename(d) for d, _ in c))
-        if IS_WINDOWS:
-            die("no 2nd iOS installed for this phone (run: dualboot.cmd -> 2nd iOS -> Install)")
-        die("no 2nd iOS installed for this phone (./dualboot.py os2 install)")
+        die(f"no 2nd iOS installed for this phone (run: {menu_cmd()} -> 2nd iOS -> Install)")
     d, s = c[0]
     return OS2Workspace(os.path.basename(d)[len(OS2_PREFIX):].split('-')[0],
                         find_profile(s['board'], s['build']) or die(f"no profile for {s['build']}"))
@@ -1794,7 +1847,7 @@ def cmd_os2_install(a):
     say("A normal reboot still goes to stock iOS; ./boot.sh still boots 2nd Data.")
 
 def cmd_os2_boot(a):
-    check_windows_dfu()
+    check_boot_host()
     q, resume = current_device()
     ws = os2_ws(q['ECID'])
     if resume and chain_needs_pwn(ws, 'osbjb'):
@@ -1850,8 +1903,7 @@ def cmd_os2_remove(a):
 def cmd_os2_status(a):
     ws = os2_workspaces()
     if not ws:
-        say("no 2nd iOS workspace" + (" (dualboot.cmd -> 2nd iOS -> Install)" if IS_WINDOWS
-                                       else " (./dualboot.py os2 install --build <build>)"))
+        say(f"no 2nd iOS workspace (run: {menu_cmd()} -> 2nd iOS -> Install)")
     for d, s in ws:
         say(f"{os.path.basename(d)}: iOS {s.get('build', '?')} ready={bool(s.get('ready'))} "
             f"OS2System={s.get('sysdev', '-')} OS2Data={s.get('datadev', '-')} last_boot={s.get('last_boot', '-')}")
@@ -1909,6 +1961,12 @@ def main():
     s = sub.add_parser('parts', help="fetch one build's boot components into ipsw-parts (same-build chain arm)")
     s.add_argument('--build'); s.add_argument('--board', help=BOARD_HELP)
     s.add_argument('--ipsw', help='IPSW URL when the build is not on ipsw.me/AppleDB')
+    s = sub.add_parser('audit', help='check the chain on disk against the ticket (no phone, no upload)')
+    s.add_argument('--chain', action='append', help='chain directory name under build/ (repeatable; default: the active one)')
+    s.add_argument('--all', action='store_true', help='audit chain and chain-stock, skipping the ones not built')
+    s.add_argument('--strict-nonce', action='store_true', dest='strict_nonce',
+                   help='treat a foreign boot nonce as fatal, the way a stock iBoot would')
+    s.add_argument('--ecid')
     s = sub.add_parser('os2', help='2nd iOS on its own volumes (DEVELOPING FEATURE, not device-tested)')
     o = s.add_subparsers(dest='os2cmd')
     i = o.add_parser('install', help='stage another iOS 27.x (2nd Data must be running)')
@@ -1926,7 +1984,7 @@ def main():
     {'boot': cmd_boot, 'install': cmd_install, 'remove': cmd_remove, 'provision': cmd_provision,
      'status': cmd_status, 'doctor': cmd_doctor, 'ssh': cmd_ssh, 'rebuild': cmd_rebuild,
      'versions': cmd_versions, 'select': cmd_select, 'profile': cmd_profile, 'precheck': cmd_precheck,
-     'parts': cmd_parts,
+     'parts': cmd_parts, 'audit': cmd_audit,
      'retry': cmd_retry, 'again': cmd_retry,
      'os2': cmd_os2,
      None: cmd_auto}[a.cmd](a)

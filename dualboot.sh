@@ -8,6 +8,9 @@ if ! [ -x .venv/bin/python3 ] || ! .venv/bin/python3 -c 'import importlib.util a
 fi
 PY=.venv/bin/python3
 
+# CLI mode: ./dualboot.sh retry --now  (the same arguments dualboot.cmd forwards on Windows)
+if [ $# -gt 0 ]; then exec "$PY" dualboot.py "$@"; fi
+
 C_RESET=$'\033[0m'; C_DIM=$'\033[2m'; C_BOLD=$'\033[1m'
 C_SEL=$'\033[1;30;46m'; C_TITLE=$'\033[1;36m'; C_WARN=$'\033[1;33m'; C_ERR=$'\033[1;31m'; C_OK=$'\033[1;32m'
 
@@ -230,18 +233,23 @@ more_menu() {
     menu "More" \
         "Select iOS version        (Start reads it from the iPhone)" \
         "Status / check the Mac" \
+        "Audit the chain on disk   (no phone: tags, digests, iBSS.raw)" \
+        "Fetch boot components     (same-build chain arm, selected iOS)" \
         "Install requirements      (setup.sh)" \
         "Back"
     case $MENU_INDEX in
         0) choose_version ;;
         1) header; "$PY" dualboot.py status; echo; "$PY" dualboot.py versions; echo; "$PY" dualboot.py doctor; pause ;;
-        2) header; ./setup.sh; pause ;;
+        2) run_cmd audit --all ;;
+        3) run_cmd parts ;;
+        4) header; ./setup.sh; pause ;;
     esac
 }
 
 while true; do
     menu "Choose an action" \
         "Start                     (installs 2nd Data the first time, boots it after)" \
+        "Retry the boot chain      (reads the NVRAM panic; sends only what the phone needs)" \
         "SSH into 2nd Data" \
         "Re-apply fixes            (2nd Data running)" \
         "Remove 2nd Data           (deletes DataB, back to stock only)" \
@@ -251,12 +259,13 @@ while true; do
     case $MENU_INDEX in
         -1) clear; exit 0 ;;
         0) run_cmd ;;
-        1) header; "$PY" dualboot.py ssh; pause ;;
-        2) run_cmd provision ;;
-        3) if confirm "REMOVE 2nd Data? Everything in DataB (apps, accounts, jailbreak) is lost. Stock iOS is kept."; then
+        1) run_cmd retry ;;
+        2) header; "$PY" dualboot.py ssh; pause ;;
+        3) run_cmd provision ;;
+        4) if confirm "REMOVE 2nd Data? Everything in DataB (apps, accounts, jailbreak) is lost. Stock iOS is kept."; then
                if confirm "Really delete DataB?"; then run_cmd remove; fi; fi ;;
-        4) os2_menu ;;
-        5) more_menu ;;
-        6) clear; exit 0 ;;
+        5) os2_menu ;;
+        6) more_menu ;;
+        7) clear; exit 0 ;;
     esac
 done

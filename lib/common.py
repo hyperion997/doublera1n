@@ -96,7 +96,9 @@ def host_check(need_ipsw=True):
             continue
         if not shutil.which(t):
             bad.append(f"{t}  ({hint})")
-    for mod, hint in (('pyimg4', 'pip3 install pyimg4'), ('usb', 'pip3 install pyusb  (+ brew install libusb)')):
+    for mod, hint in (('pyimg4', 'pip3 install pyimg4'), ('usb', 'pip3 install pyusb  (+ brew install libusb)'),
+                      ('pymobiledevice3', 'pip3 install pymobiledevice3'),
+                      ('serial', 'pip3 install pyserial')):
         try:
             __import__(mod)
         except ImportError:
