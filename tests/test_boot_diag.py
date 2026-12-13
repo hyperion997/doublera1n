@@ -161,6 +161,71 @@ class BootxWatch(unittest.TestCase):
         self.assertNotIn('USB back', self.log)
 
 
+class BootxAndWatch(unittest.TestCase):
+    """A pre-command failure inside irec_command means bootx was never sent: bootx_and_watch must
+    stop there, not watch USB for a jump that cannot happen and call it an iBoot refusal.
+    Tries resend a bootx that was sent and refused; a bootx that was not sent stops at once."""
+
+    def run_watch(self, results, watches=((1.01, None),), tries=1):
+        import boot_chain
+        out = io.StringIO()
+        with mock.patch.object(boot_chain, 'recovery', return_value=mock.Mock()), \
+             mock.patch.object(boot_chain.usb.util, 'dispose_resources'), \
+             mock.patch.object(boot_chain.time, 'sleep'), \
+             mock.patch.object(boot_chain.common, 'irec_command',
+                               side_effect=list(results)) as send, \
+             mock.patch.object(boot_chain, 'watch_usb',
+                               side_effect=list(watches)) as watch, \
+             contextlib.redirect_stdout(out):
+            try:
+                got = boot_chain.bootx_and_watch('rd=md0 -restore -v', tries=tries)
+                code = None
+            except SystemExit as e:
+                got, code = None, str(e.code if e.code is not None else e)
+        return got, code, out.getvalue(), send, watch
+
+    def test_a_failed_empty_download_stops_before_the_watch(self):
+        err = 'zero-length DNLOAD before bootx failed: OSError: pipe'
+        got, code, log, send, watch = self.run_watch([(False, err)])
+        self.assertIsNone(got)
+        self.assertIn('bootx was never sent', code)
+        self.assertIn('zero-length DNLOAD before bootx failed', log)
+        self.assertNotIn('refused bootx', log)
+        watch.assert_not_called()
+
+    def test_unset_boot_args_stop_before_the_watch(self):
+        err = 'boot-args could not be set before bootx: OSError: timeout'
+        got, code, log, send, watch = self.run_watch([(False, err)])
+        self.assertIsNone(got)
+        self.assertIn('without rd=md0/-v', code)
+        self.assertIn('boot-args could not be set', log)
+        watch.assert_not_called()
+
+    def test_a_generic_send_failure_stops_before_the_watch(self):
+        err = 'OSError: LIBUSB_ERROR_TIMEOUT'
+        got, code, log, send, watch = self.run_watch([(False, err)])
+        self.assertIsNone(got)
+        self.assertIn('bootx was not sent', code)
+        self.assertIn(err, code)
+        watch.assert_not_called()
+
+    def test_a_boot_args_failure_never_resends_even_with_tries(self):
+        err = "boot-args did not stick: iBoot has ''"
+        got, code, log, send, watch = self.run_watch([(False, err)], tries=2)
+        self.assertIsNone(got)
+        self.assertIn('without rd=md0', code)
+        send.assert_called_once()
+        watch.assert_not_called()
+
+    def test_a_refused_bootx_still_resends_and_watches_each_attempt(self):
+        got, code, log, send, watch = self.run_watch(
+            [(True, ''), (True, '')], watches=((None, None), (1.01, None)), tries=2)
+        self.assertIsNone(code)
+        self.assertEqual(got, (1.01, None))
+        self.assertEqual(watch.call_count, 2)
+        self.assertIn('refused (attempt 1/2)', log)
+
+
 class TryCmd(unittest.TestCase):
     """try_cmd() treats a stalled setenv as information: iBoot protects some names and the
     run must continue to bootx with the snapshot check instead of dying at the marker."""

@@ -375,6 +375,18 @@ def bootx_and_watch(boot_args, tries=1):
             if err.startswith('boot-args'):
                 sys.exit("!! not jumping - iBoot would boot the kernel without rd=md0/-v "
                          "(fix the setenv, then retry from the iBEC that is still up)")
+            if err.startswith('zero-length DNLOAD'):
+                # bootx itself was never sent, so there is no jump for watch_usb to see: watching
+                # would only misreport this as an iBoot refusal after a full timeout
+                sys.exit("!! not jumping - the empty DNLOAD that finalises the kernel upload failed, "
+                         "so bootx was never sent (retry from the iBEC that is still up; "
+                         "no re-pwn or re-upload needed)")
+            # any other pre-send failure is the same shape: bootx never went out, so there is
+            # no jump for watch_usb to observe. Watching would wait out the full window and
+            # mislabel this as an iBoot refusal. Tries resend a bootx that was sent and refused;
+            # a bootx that was not sent stops here with the reason.
+            sys.exit(f"!! not jumping - bootx was not sent ({err}) - the iBEC that is still up "
+                     "takes a retry --jump")
         left, back = watch_usb()
         if left is None:
             print("   verdict: USB never dropped - iBoot refused bootx before the jump", flush=True)
