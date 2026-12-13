@@ -149,6 +149,40 @@ class LauncherParity(unittest.TestCase):
         self.assertIn('.venv/bin/python3', self.source('dualboot.sh'))
 
 
+class AuditWorkspaces(unittest.TestCase):
+    """A phone can own more than one built workspace (an older build next to the current one). The audit
+    walks them all; it used to die on "more than one workspace", which made `audit --all` unusable there."""
+
+    def make(self, root, suffix, build, chain):
+        d = os.path.join(root, f"0012313e11e3c02e-{build}")
+        if chain:
+            os.makedirs(os.path.join(d, 'build', chain))
+        else:
+            os.makedirs(d)
+        with open(os.path.join(d, 'state.json'), 'w', encoding='utf-8') as f:
+            json.dump({'board': 'j181ap', 'build': build}, f)
+        return d
+
+    def test_every_workspace_with_a_chain_is_returned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self.make(tmp, '', '23F84', 'chain-stock')
+            b = self.make(tmp, '', '24B119', 'chain')
+            self.make(tmp, '', '27A1', None)                     # no chain: not a candidate
+            os.makedirs(os.path.join(tmp, 'os2-0012313e11e3c02e-24B119', 'build', 'chain'))
+            with mock.patch.object(common, 'WORKROOT', tmp), \
+                 mock.patch.object(dualboot, 'WORKROOT', tmp), \
+                 mock.patch.object(dualboot, 'profile_or_die',
+                                   side_effect=lambda board, build: {'board': board, 'build': build}):
+                found = dualboot.audit_workspaces('0012313e11e3c02e')
+        self.assertEqual([w.root for w in found], [a, b])
+
+    def test_no_chain_at_all_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(dualboot, 'WORKROOT', tmp):
+                with self.assertRaises(SystemExit):
+                    dualboot.audit_workspaces()
+
+
 class InputHelpers(unittest.TestCase):
     def test_clean_path_keeps_windows_backslashes(self):
         with mock.patch.object(dualboot, 'IS_WINDOWS', True):

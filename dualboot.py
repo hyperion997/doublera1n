@@ -724,9 +724,9 @@ def cmd_parts(a):
         '(kernel/DT from this tree; firmware stays on the signed chain)')
     say(f'   {py_cmd("lib", "chaincheck.py")} {os.path.join("build", "chain-stock")}')
 
-def audit_workspace(ecid=None):
-    """The workspace whose chain is audited. No device is needed, so it is found on disk - and two built
-    workspaces (2nd Data + 2nd iOS) are an error rather than a guess."""
+def audit_workspaces(ecid=None):
+    """Every workspace that has a chain directory, oldest first. A phone can have more than one (a 23F84 tree
+    next to the current 24B119 one), so an audit walks them all instead of making the user pick."""
     pattern = (ecid.lower().replace('0x', '').zfill(16) + '-*') if ecid else '*'
     found = []
     for d in sorted(glob.glob(os.path.join(WORKROOT, pattern))):
@@ -737,29 +737,25 @@ def audit_workspace(ecid=None):
             found.append((d, common.load_state(st)))
     if not found:
         die(f"no built chain under {WORKROOT} - run the install once, or `parts` for the same-build arm")
-    if len(found) > 1:
-        die("more than one workspace has a built chain - pass --ecid")
-    d, s = found[0]
-    return Workspace('0x' + os.path.basename(d).split('-')[0], profile_or_die(s['board'], s['build']))
+    return [Workspace('0x' + os.path.basename(d).split('-')[0], profile_or_die(s['board'], s['build']))
+            for d, s in found]
 
 def cmd_audit(a):
     """The chain on disk, checked against the ticket alone: every IM4P tag present, every stock digest equal,
     iBSS.raw there. No phone, no upload, so it can be run on a laptop before the iPad is even plugged in."""
     import chaincheck
-    ws = audit_workspace(a.ecid)
     names = a.chain or (['chain', 'chain-stock'] if a.all else [setup_chain_dir()])
     bad = 0
-    for name in names:
-        d = name if os.path.isdir(name) else ws.p('build', name)
-        if not os.path.isdir(d):
-            if a.all:
-                say(f"{name}: not built")
+    for ws in audit_workspaces(a.ecid):
+        for name in names:
+            d = name if os.path.isdir(name) else ws.p('build', name)
+            if not os.path.isdir(d):
+                if a.chain:
+                    warn(f"{name}: no chain directory at {d}")
+                    bad += 1
                 continue
-            warn(f"{name}: no chain directory at {d}")
-            bad += 1
-            continue
-        problems = chaincheck.report(d, ws.p('out/apticket.im4m'), a.strict_nonce)
-        bad += 1 if problems else 0
+            problems = chaincheck.report(d, ws.p('out/apticket.im4m'), a.strict_nonce)
+            bad += 1 if problems else 0
     sys.exit(1 if bad else 0)
 
 def ipsw_products(path):
@@ -954,6 +950,7 @@ def ticket_matches_device(path, q):
     if not q or 'NONC' not in q or 'SNON' not in q:
         return False
     try:
+        import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
         from pyimg4 import IM4M
         m = IM4M(open(path, 'rb').read())
         return (m.apnonce.hex() == q['NONC'].lower().removeprefix('0x') and
