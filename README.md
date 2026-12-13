@@ -68,6 +68,8 @@ Stock iOS and DataB are not touched, and a normal reboot still goes to stock iOS
 - A usbliter8 board (RP2350) for pwned DFU. I'd recommend using the board i put the image below.
 - A13: iPhone SE 2 (iPhone12,8, d79ap), iPad 9 Wi-Fi / Cellular (iPad12,1 j181ap / iPad12,2 j182ap). iPad 9 support is added but untested.
 - Any iOS 27.x build of that device. 2nd Data always runs the build installed on the phone.
+- `lzfse` on macOS, which `requirements.txt` pulls in: pyimg4 picks Apple's `apple_compress` there and it mangles
+  decompression on Apple silicon, so `lib/img4compat.py` pins pyimg4's own LZFSE decoder before pyimg4 is imported.
 
 ## Windows (experimental: native APFS and daemon signing)
 
@@ -218,10 +220,10 @@ A payload wrapped with a different boot nonce than the ticket is reported as a n
 iBoot skips the image4 nonce and digest checks, and the chain is wrapped with whichever ticket TSS signed. Use
 `--strict-nonce` to see what a stock iBoot would do with the same chain.
 
-`dualboot.cmd audit` / `./dualboot.sh audit` runs that check on whichever workspace has a chain, with **no device
-attached**, so a chain can be vetted on the MacBook before the iPad is even plugged in. `--all` covers both
-`build/chain` and `build/chain-stock`; `--chain <name>` picks one; `--ecid` disambiguates when two workspaces
-exist (2nd Data + 2nd iOS).
+`dualboot.cmd audit` / `./dualboot.sh audit` runs that check on **every** workspace that has a chain, with **no
+device attached**, so a chain can be vetted on the MacBook before the iPad is even plugged in. `--all` covers both
+`build/chain` and `build/chain-stock`; `--chain <name>` picks one; `--ecid` narrows to a single iPad when the work
+directory holds more than one.
 
 ```
 dualboot.cmd audit --all                 # or: python lib\chaincheck.py build\chain --strict-nonce
