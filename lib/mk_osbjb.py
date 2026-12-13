@@ -9,7 +9,7 @@
   * iBEC boot-args "jb=md0 ..." (XNU and APFS container_rootmount parse 'jb' after the two rename patches;
     other kexts and launchd - which only looks for the literal "rd=md0" - see a normal boot)
   * rtsc trust cache = System static TC (v2) + cdhashes of the ramdisk binaries and cache-override daemons
-Everything signed with the installed APTicket (mk_osb.TICKET). Nothing is written to the device here.
+Everything signed with the installed APTicket (mk_osb.ticket()). Nothing is written to the device here.
 OSB_NATIVE=1 forces the native APFS writer and Mach-O CDHash reader on macOS too (for testing).
 
 2nd iOS (OSB_OS2=1, DEVELOPING FEATURE - not device-tested yet): the same set for another iOS 27.x build that lives on
@@ -34,6 +34,7 @@ import macho
 
 OSB = osbcfg.work('osb')
 OUT = osbcfg.work('osbjb')
+KERNEL = osbcfg.system('KernelCache')    # patch records are resolved for the phone's build, not the borrowed chain
 B = osbcfg.work('jbrd')                                   # intermediate dir
 # device binaries of the boot ramdisk: payload/boot (rebuilt from src/ by src/build.sh and src/launchctl/build.sh)
 PREBUILT = os.environ.get('OSB_PREBUILT') or os.path.join(JB, 'payload/boot')
@@ -47,7 +48,7 @@ PREBUILT_FILES = ('dyld', 'launchd', 'jbloader', 'hacthook.dylib', 'launchctl', 
 NATIVE = os.environ.get('OSB_NATIVE') == '1'
 
 def sign(p, out):
-    open(os.path.join(OUT, out), 'wb').write(IMG4(im4p=p, im4m=mk_osb.TICKET).output())
+    open(os.path.join(OUT, out), 'wb').write(IMG4(im4p=p, im4m=mk_osb.ticket()).output())
 
 def sh(*a, **k):
     r = subprocess.run(a, capture_output=True, text=True, **k)
@@ -215,8 +216,8 @@ def main():
     # ramdisk (built above)
     sign(IM4P(fourcc='rdsk', payload=rd), 'RestoreRamdisk.img4')
     print(f"  RestoreRamdisk     rdsk {len(rd)} bytes")
-    # kernel = boot-jit + ramdisk records
-    p = IM4P(open(osbcfg.ipsw('KernelCache'), 'rb').read()); p.payload.decompress()
+    # kernel = boot-jit + ramdisk records; the records belong to the phone's own build, not the borrowed chain
+    p = IM4P(open(KERNEL, 'rb').read()); p.payload.decompress()
     raw = bytearray(p.payload.output().data)
     recs = kpf.load_records([osbcfg.rec('kernel-boot-jit.json'), osbcfg.patch('kernel-ramdisk.json'),
                              osbcfg.patch('kernel-osb.json')],

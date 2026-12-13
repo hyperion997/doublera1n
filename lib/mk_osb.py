@@ -23,10 +23,21 @@ import kpf, osbcfg, common
 IPSW = osbcfg.IPSW
 OUT = osbcfg.work('osb')
 REC = osbcfg.REC
+# Kernel and DeviceTree patch records are resolved for the phone's own build, not the borrowed boot chain's:
+# OS B boots this phone's stock System volume. The borrowed chain supplies iBEC/firmware/SEP only.
+KERNEL = osbcfg.system('KernelCache')
+DEVICETREE = osbcfg.system('DeviceTree')
 # Must be the APTicket INSTALLED on the device (Preboot/<BootManifestHash>/System/Library/Caches/apticket.der):
 # iBoot publishes sha384(IM4M) as /chosen/boot-manifest-hash and seputil/FUD look up Preboot/<that hash>/...
 TICKET_PATH = osbcfg.TICKET
-TICKET = IM4M(open(TICKET_PATH, 'rb').read())
+_TICKET = None
+
+def ticket():
+    """Read the installed APTicket once, on first use (import stays side-effect free for tests/audits)."""
+    global _TICKET
+    if _TICKET is None:
+        _TICKET = IM4M(open(TICKET_PATH, 'rb').read())
+    return _TICKET
 PASSTHROUGH = ['ANE', 'AOP', 'AVE', 'SPTM', 'GFX', 'ISP', 'PMP', 'SIO', 'WCH']
 import dt_patch
 # shared with lib/precheck.py; the 2nd iOS (OSB_OS2=1, developing feature) points system-vol/data-vol at
@@ -34,10 +45,10 @@ import dt_patch
 DT_OPS = dt_patch.OS2_OPS if osbcfg.OS2 else dt_patch.OSB_OPS
 
 def sign(p, out):
-    open(os.path.join(OUT, out), 'wb').write(IMG4(im4p=p, im4m=TICKET).output())
+    open(os.path.join(OUT, out), 'wb').write(IMG4(im4p=p, im4m=ticket()).output())
 
-def patched(src, jsons, out, fourcc=None, exclude=("kernel.identity",)):
-    p = IM4P(open(os.path.join(IPSW, src), 'rb').read())
+def patched(path, jsons, out, fourcc=None, exclude=("kernel.identity",)):
+    p = IM4P(open(path, 'rb').read())
     p.payload.decompress()
     raw = bytearray(p.payload.output().data)
     recs = kpf.load_records(jsons, exclude_prefixes=exclude)
@@ -87,15 +98,15 @@ def main():
     if chk.payload.output().data != raw or chk.fourcc != 'ibec':
         sys.exit("!! iBEC.img4: the signed payload does not carry the patched iBoot")
     print(f"  iBEC.img4          fourcc=ibec desc={chk.description} boot-args={raw[raw.find(b'-v serial'):].split(bytes(1))[0].decode()!r}")
-    patched(osbcfg.comp('KernelCache'), [os.path.join(REC, 'kernel-boot-jit.json')], 'Kernelcache.img4', 'rkrn')
+    patched(KERNEL, [os.path.join(REC, 'kernel-boot-jit.json')], 'Kernelcache.img4', 'rkrn')
     # Some T8030/A13 builds (unlike the 27.x builds this tool was first written against) ship no
     # 'Ap,TrustedExecutionMonitor' at all: nothing to patch or sign there, same as WCH above.
     if osbcfg.has('Ap,TrustedExecutionMonitor'):
-        patched(osbcfg.comp('Ap,TrustedExecutionMonitor'), [os.path.join(REC, 'txm-boot-permissive.json')], 'TXM.img4')
+        patched(osbcfg.ipsw('Ap,TrustedExecutionMonitor'), [os.path.join(REC, 'txm-boot-permissive.json')], 'TXM.img4')
     else:
         print("  TXM.img4           skipped, no Ap,TrustedExecutionMonitor component on this build")
     # DeviceTree
-    p = IM4P(open(osbcfg.ipsw('DeviceTree'), 'rb').read())
+    p = IM4P(open(DEVICETREE, 'rb').read())
     p.payload.decompress()
     src = os.path.join(OUT, 'DeviceTree.stock.raw'); dst = os.path.join(OUT, 'DeviceTree.patched.raw')
     open(src, 'wb').write(p.payload.output().data)

@@ -16,11 +16,13 @@ ROOT = os.path.dirname(HERE)
 LIB = os.path.join(ROOT, 'lib')
 
 
-def build_manifest(trust_cache, cryptex):
+def build_manifest(trust_cache, cryptex, kernel, device_tree):
     return {'BuildIdentities': [{
         'Info': {'DeviceClass': 'j181ap', 'RestoreBehavior': 'Erase'},
         'Manifest': {'StaticTrustCache': {'Info': {'Path': trust_cache}},
-                     'Cryptex1,SystemTrustCache': {'Info': {'Path': cryptex}}},
+                     'Cryptex1,SystemTrustCache': {'Info': {'Path': cryptex}},
+                     'KernelCache': {'Info': {'Path': kernel}},
+                     'DeviceTree': {'Info': {'Path': device_tree}}},
     }]}
 
 
@@ -34,29 +36,62 @@ class SystemIpsw(unittest.TestCase):
         self.work = os.path.join(self.tmp, 'work')
         self.chain = os.path.join(self.tmp, 'chain')
         self.system = os.path.join(self.tmp, 'system')
-        for root, trust_cache in ((self.chain, 'Firmware/chain.dmg.aea.trustcache'),
-                                  (self.system, 'Firmware/phone.dmg.aea.trustcache')):
+        for root, trust_cache, kernel, dt in (
+                (self.chain, 'Firmware/chain.dmg.aea.trustcache', 'kernelcache.chain',
+                 'Firmware/all_flash/DeviceTree.chain.im4p'),
+                (self.system, 'Firmware/phone.dmg.aea.trustcache', 'kernelcache.phone',
+                 'Firmware/all_flash/DeviceTree.phone.im4p')):
             os.makedirs(os.path.join(root, 'Firmware'), exist_ok=True)
             with open(os.path.join(root, 'BuildManifest.plist'), 'wb') as f:
-                plistlib.dump(build_manifest(trust_cache, 'Firmware/cryptex.trustcache'), f)
+                plistlib.dump(build_manifest(trust_cache, 'Firmware/cryptex.trustcache', kernel, dt), f)
 
     def query(self, **env):
         """Import osbcfg with this environment (its trees are resolved at import time) and report the paths."""
         code = ("import json, osbcfg; print(json.dumps([osbcfg.ipsw('StaticTrustCache'), "
-                "osbcfg.system('StaticTrustCache'), osbcfg.system_has('Cryptex1,SystemTrustCache')]))")
+                "osbcfg.system('StaticTrustCache'), osbcfg.system_has('Cryptex1,SystemTrustCache'), "
+                "osbcfg.system('KernelCache'), osbcfg.system('DeviceTree')]))")
         e = dict(os.environ, PYTHONPATH=LIB, OSB_WORK=self.work, OSB_BOARD='j181ap', **env)
         out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=e, check=True)
         return json.loads(out.stdout)
 
     def test_borrowed_chain_keeps_the_phones_trust_cache(self):
-        chain, system, has_cryptex = self.query(OSB_IPSW=self.chain, OSB_SYSTEM_IPSW=self.system)
+        chain, system, has_cryptex, kernel, dt = self.query(OSB_IPSW=self.chain,
+                                                            OSB_SYSTEM_IPSW=self.system)
         self.assertEqual(chain, os.path.join(self.chain, 'Firmware/chain.dmg.aea.trustcache'))
         self.assertEqual(system, os.path.join(self.system, 'Firmware/phone.dmg.aea.trustcache'))
         self.assertTrue(has_cryptex)
+        # kernel/DeviceTree patch records were resolved for the phone's build, not the borrowed chain's
+        self.assertEqual(kernel, os.path.join(self.system, 'kernelcache.phone'))
+        self.assertEqual(dt, os.path.join(self.system, 'Firmware/all_flash/DeviceTree.phone.im4p'))
 
     def test_one_tree_when_nothing_is_borrowed(self):
-        chain, system, _ = self.query(OSB_IPSW=self.chain, OSB_SYSTEM_IPSW=self.chain)
+        chain, system, _, kernel, dt = self.query(OSB_IPSW=self.chain, OSB_SYSTEM_IPSW=self.chain)
         self.assertEqual(chain, system)
+        self.assertEqual(kernel, os.path.join(self.chain, 'kernelcache.chain'))
+        self.assertEqual(dt, os.path.join(self.chain, 'Firmware/all_flash/DeviceTree.chain.im4p'))
+
+
+class OsbBuildInputs(unittest.TestCase):
+    """mk_osb/mk_osbjb must patch the phone's own kernel, while the borrowed chain keeps supplying iBEC/firmware."""
+
+    def test_mk_osb_selects_the_system_kernel_and_devicetree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chain, system = os.path.join(tmp, 'chain'), os.path.join(tmp, 'system')
+            for root, kernel, dt in ((chain, 'kernelcache.chain', 'Firmware/all_flash/DeviceTree.chain.im4p'),
+                                     (system, 'kernelcache.phone', 'Firmware/all_flash/DeviceTree.phone.im4p')):
+                os.makedirs(os.path.join(root, 'Firmware'), exist_ok=True)
+                with open(os.path.join(root, 'BuildManifest.plist'), 'wb') as f:
+                    plistlib.dump(build_manifest('Firmware/trustcache', 'Firmware/cryptex', kernel, dt), f)
+            code = ("import mk_osb, mk_osbjb; print(mk_osb.KERNEL); print(mk_osb.DEVICETREE); "
+                    "print(mk_osbjb.KERNEL)")
+            e = dict(os.environ, PYTHONPATH=LIB, OSB_WORK=os.path.join(tmp, 'work'),
+                     OSB_BOARD='j181ap', OSB_IPSW=chain, OSB_SYSTEM_IPSW=system)
+            out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=e, check=True)
+            self.assertEqual(out.stdout.splitlines(), [
+                os.path.join(system, 'kernelcache.phone'),
+                os.path.join(system, 'Firmware/all_flash/DeviceTree.phone.im4p'),
+                os.path.join(system, 'kernelcache.phone'),
+            ])
 
 
 class HandExtractedTree(unittest.TestCase):

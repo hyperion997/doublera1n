@@ -7,8 +7,9 @@ run by hand.
   OSB_WORK     build root            (default: lib/build)
   OSB_OUT      tickets, iBoot raws, ssh key, rsep (default: out/)
   OSB_IPSW     extracted IPSW dir     (default: $OSB_WORK/ipsw)
-  OSB_SYSTEM_IPSW  the phone's own build (default: $OSB_WORK/ipsw); its static trust cache and cryptex caches are
-               used even when OSB_IPSW is a different (still-signed) build the boot chain is borrowed from
+  OSB_SYSTEM_IPSW  the phone's own build (default: $OSB_WORK/ipsw); its kernel, DeviceTree, static trust cache
+               and cryptex caches are used even when OSB_IPSW is a different (still-signed) build the boot
+               chain is borrowed from
   OSB_PROFILE  version profile dir    (default: resolver records in lib/osb, our own patches in patches/)
   OSB_BOARD    device class           (default: d421ap)
   OSB_TICKET   installed APTicket     (default: $OSB_OUT/apticket.installed.der)
@@ -129,10 +130,17 @@ def system_has(key):
     """Like has(), for the phone's own build (SYSTEM_IPSW) instead of the boot chain's."""
     return _has(_SYSTEM_ID, key)
 
+def system_comp(key):
+    """IPSW-relative path of a component of the phone's own build (the System OS B boots). Kernel and
+    DeviceTree patches are resolved against this build, even when the boot chain is borrowed from another
+    still-signed build."""
+    return _comp(_SYSTEM_ID, key)
+
 def system(key):
-    """Absolute path of a component of the phone's own build: its System trust cache and cryptex caches are
-    what OS B validates, even when the boot chain itself comes from a different, still-signed build."""
-    return os.path.join(SYSTEM_IPSW, _comp(_SYSTEM_ID, key))
+    """Absolute path of a component of the phone's own build: its kernel/DeviceTree and System trust cache
+    are what OS B runs and validates, even when the boot chain itself comes from a different, still-signed
+    build."""
+    return os.path.join(SYSTEM_IPSW, system_comp(key))
 
 # firmware the bootx chains pass through (restore order; RestoreLogo skipped): (manifest key, img4 name, fourcc)
 FIRMWARE_KEYS = [
