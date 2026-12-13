@@ -1,4 +1,5 @@
 pyimg4>=0.8
+lzfse>=0.4; sys_platform == "darwin"
 pyusb>=1.2
 pymobiledevice3>=11.0,<12
 pyserial>=3.5

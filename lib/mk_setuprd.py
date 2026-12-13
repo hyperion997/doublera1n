@@ -15,6 +15,7 @@ On macOS the image is edited by attaching it with hdiutil, exactly as before.  E
 directly and rebuilt with the pure-Python APFS writer; file contents are streamed from the source volume, not
 extracted to a temporary directory.  OSB_NATIVE=1 forces the native path on macOS too (for testing)."""
 import os, shutil, struct, subprocess, sys, tempfile, time
+import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
 from pyimg4 import IM4P, IM4M, IMG4
 
 HERE = os.path.dirname(os.path.abspath(__file__))

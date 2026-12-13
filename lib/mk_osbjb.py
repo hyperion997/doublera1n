@@ -23,6 +23,7 @@ its own volumes (OS2System + OS2Data, see src/os2vol.c and dualboot.py os2):
     (it looks there before /private/preboot/Cryptexes/OS). No extra boot-arg.
   * rtsc also carries this build's OS + App cryptex trust caches (nothing loads them otherwise)"""
 import os, plistlib, shutil, stat, struct, subprocess, sys, time
+import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
 from pyimg4 import IM4P, IMG4, IM4PData, Compression
 
 HERE = os.path.dirname(os.path.abspath(__file__))

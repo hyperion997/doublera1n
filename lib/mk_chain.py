@@ -3,6 +3,7 @@
 All images use the device's own APTicket; our patched iBoot bypasses AP-side Image4 validation.
 Fourccs follow the restore-mode boot artifact layout."""
 import os, shutil, subprocess, sys
+import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
 from pyimg4 import IM4P, IM4M, IMG4, IM4PData, Compression
 
 HERE = os.path.dirname(os.path.abspath(__file__))

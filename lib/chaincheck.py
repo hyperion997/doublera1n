@@ -50,6 +50,7 @@ def analyse(chain_dir, ticket=None, strict_nonce=False):
     with whichever ticket TSS signed (the device's boot nonce differs from the ticket nonce after a pwn),
     so a mismatch is information, not a rejection. A stock iBoot would reject it - that is what --strict-nonce
     is for."""
+    import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
     from pyimg4 import IM4M, IMG4
     rows, problems = [], []
     tpath = ticket_path(ticket)

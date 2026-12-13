@@ -6,6 +6,7 @@ TXM:    patches/txm-cs-only.json.
 Apple's im4p is kept (fourcc changed to rkrn, PAYP properties + description kept, LZFSE),
 only the payload is replaced; every record's original bytes are checked by kpf.records_to_words."""
 import os, struct, sys
+import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
 from pyimg4 import IM4P, IM4M, IMG4, IM4PData, Compression
 
 HERE = os.path.dirname(os.path.abspath(__file__))

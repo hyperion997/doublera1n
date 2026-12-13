@@ -86,6 +86,7 @@ def fingerprint(path):
     data = open(path, 'rb').read()
     if path.endswith('.img4'):
         try:
+            import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
             from pyimg4 import IMG4
             p = IMG4(data).im4p.payload
             try:

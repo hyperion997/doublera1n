@@ -159,6 +159,7 @@ def fetch_parts(url, build, board, components=COMPONENTS):
 
 
 def raw_of(path):
+    import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
     from pyimg4 import IM4P
     d = open(path, 'rb').read()
     if d[:4] == b'\xcf\xfa\xed\xfe': return d

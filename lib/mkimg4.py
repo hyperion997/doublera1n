@@ -3,6 +3,7 @@
 Wrap an IM4P (optionally re-tagged, or rebuilt from a raw payload) with an IM4M into an IMG4.
 When rebuilding from raw, the PAYP (kernelcache/TXM properties) of the original im4p is preserved."""
 import argparse
+import img4compat  # noqa: F401  (pins pyimg4's decoder before it is imported)
 from pyimg4 import IM4P, IM4M, IMG4, Compression
 
 ap = argparse.ArgumentParser()
