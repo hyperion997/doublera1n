@@ -573,7 +573,8 @@ class IRecCommand(unittest.TestCase):
 
     @staticmethod
     def fake(calls, error=None, fail_on=None, readback=b'rd=md0 nand-enable-reformat=1 -progress '
-                                                       b'-restore -v debug=0x2014e'):
+                                                       b'-restore -v debug=0x2014e',
+             zero_error=None):
         class FakeIRecv:
             def __init__(self, timeout=0):
                 pass
@@ -595,16 +596,20 @@ class IRecCommand(unittest.TestCase):
 
             def send_zero_length_download(self):
                 calls.append(('zero-length', None))
+                if zero_error is not None:
+                    raise zero_error
 
         return FakeIRecv
 
     def command(self, cmd, calls, error=None, may_disconnect=False, boot_args=None, fail_on=None,
-                readback=b'rd=md0 nand-enable-reformat=1 -progress -restore -v debug=0x2014e'):
+                readback=b'rd=md0 nand-enable-reformat=1 -progress -restore -v debug=0x2014e',
+                zero_error=None):
         import common
         with mock.patch.object(common, 'IS_MACOS', False), \
              mock.patch.object(common.shutil, 'which', return_value=None), \
              mock.patch.object(common, 'dfu_or_recovery_on_usb', return_value=True), \
-             mock.patch('pymobiledevice3.irecv.IRecv', self.fake(calls, error, fail_on, readback)):
+             mock.patch('pymobiledevice3.irecv.IRecv',
+                        self.fake(calls, error, fail_on, readback, zero_error)):
             return common.irec_command(cmd, may_disconnect=may_disconnect, boot_args=boot_args)
 
     def test_go_uses_brequest_1_then_empty_download(self):
@@ -645,6 +650,27 @@ class IRecCommand(unittest.TestCase):
         ok, err = self.command('bootx', calls, boot_args=args, readback=b'')
         self.assertFalse(ok)
         self.assertIn('did not stick', err)
+        self.assertNotIn(('bootx', 1), calls)
+
+    def test_a_failed_empty_download_before_bootx_stops_before_the_jump(self):
+        # the empty DNLOAD belongs to the bootx path, so a pipe/timeout there must not be
+        # mistaken for bootx resetting USB: the kernel was never started
+        calls = []
+        ok, err = self.command('bootx', calls,
+                               OSError('LIBUSB_ERROR_PIPE (the device stalled the request)'),
+                               may_disconnect=True,
+                               zero_error=OSError('LIBUSB_ERROR_PIPE (the device stalled the request)'))
+        self.assertFalse(ok)
+        self.assertIn('zero-length DNLOAD before bootx failed', err)
+        self.assertEqual(calls, [('zero-length', None)])
+
+    def test_boot_args_that_cannot_be_set_stop_before_the_jump(self):
+        calls = []
+        args = 'rd=md0 -restore -v'
+        ok, err = self.command('bootx', calls, OSError('timeout'), may_disconnect=True,
+                               boot_args=args, fail_on='setenv')
+        self.assertFalse(ok)
+        self.assertIn('boot-args could not be set before bootx', err)
         self.assertNotIn(('bootx', 1), calls)
 
     def test_an_unreadable_boot_args_does_not_block_the_jump(self):

@@ -266,15 +266,23 @@ def irec_command(cmd, may_disconnect=False, boot_args=None):
                 # before the command (it finalises that upload). Sending it on the wrong side leaves
                 # iBoot at the Recovery prompt without starting the kernel.
                 if word == 'bootx':
+                    # bootx finalises the kernel upload with this empty DNLOAD; without it iBoot
+                    # stays at the Recovery prompt. A failure here is a failed boot, not a boot
+                    # command that reset USB, so it must not be classified as accepted below.
                     try:
                         d.send_zero_length_download()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        return False, (f'zero-length DNLOAD before bootx failed: '
+                                       f'{type(e).__name__}: {e}')
                     if boot_args:
                         try:
                             d.send_command(f'setenvnp boot-args {boot_args}')
                         except Exception:
-                            d.send_command(f'setenv boot-args {boot_args}')
+                            try:
+                                d.send_command(f'setenv boot-args {boot_args}')
+                            except Exception as e:
+                                return False, (f'boot-args could not be set before bootx: '
+                                               f'{type(e).__name__}: {e}')
                         # iBoot protects some names (it stalls `setenv boot-breadcrumbs`), and a refused
                         # boot-args boots a kernel with no rd=md0/-v: the panic then has no readable
                         # output and costs a DFU cycle. Verify the write before the jump.
