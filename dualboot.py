@@ -268,12 +268,18 @@ def retry_workspace(q):
 def retry_probe(ws):
     """What the device says about itself, before anything is sent: the panic from the last jump, the args the
     running iBEC would use, and whether the chain on disk can pass bootx at all."""
+    chain = setup_chain_dir()
     chain_build = ws.state.get('chain_build') or ws.profile['build']
-    say(f"  chain build: {chain_build}  (device runs {ws.profile['build']})")
+    say(f"  chain: {chain}  build: {chain_build}  (device runs {ws.profile['build']})")
     if chain_build != ws.profile['build']:
-        warn("the chain's kernel/DeviceTree/SEP come from a different build than the device. The patched iBoot "
-             "accepts it, but a kernel that dies in the first second is often this skew - the same-build arm "
-             "is the cheapest way to rule it out (README: Retrying a chain without a re-pwn).")
+        if chain == 'chain-stock':
+            warn("chain-stock is the same-build diagnostic arm: its kernel/DeviceTree can come from the device's "
+                 "build while SEP and firmware stay on the signed chain. An early panic is not automatically "
+                 "kernel/DT skew - read the build-version line and the chaincheck rows below before rebuilding.")
+        else:
+            warn("the chain's kernel/DeviceTree/SEP come from a different build than the device. The patched iBoot "
+                 "accepts it, but a kernel that dies in the first second is often this skew - the same-build arm "
+                 "is the cheapest way to rule it out (README: Retrying a chain without a re-pwn).")
     for k in ('build-version', 'boot-args', 'ramdisk-size'):
         v = common.irec_getenv(k)
         if v:
