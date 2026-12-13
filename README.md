@@ -216,11 +216,14 @@ python lib\chaincheck.py build\chain --strict-nonce
 
 **The same-build arm.** A kernel that dies in the first second is often build skew, not a bad patch: the setup
 chain deliberately borrows a still-signed build (`state.json: chain_build`) and that build's kernel, DeviceTree
-and SEP boot a device running a different one. To rule it out, build the chain from the device's own build:
+and SEP boot a device running a different one. To rule out kernel/DeviceTree skew, build the chain with the
+device's own kernel and DeviceTree, while every firmware payload stays on the signed chain's tree (only those
+two payloads change hands; swapping the whole tree also swaps AOP/StaticTrustCache, whose digests no longer match
+the borrowed ticket):
 
 ```powershell
 dualboot.cmd parts --build 24B119                    # fetches iBSS/iBEC/kernel/DT/SEP/ramdisk/TXM/... of that build
-$env:OSB_IPSW  = "$env:USERPROFILE\dualboot-work\ipsw-parts\<the directory `parts` printed>"
+$env:OSB_KERNEL_IPSW = "$env:USERPROFILE\dualboot-work\ipsw-parts\<the directory `parts` printed>"
 python lib\mk_stockchain.py install                  # wraps them with the existing ticket
 python lib\chaincheck.py build\chain-stock           # every payload still tagged + digest-checked
 dualboot.cmd retry

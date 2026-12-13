@@ -666,7 +666,10 @@ def cmd_parts(a):
 
     This is how the same-build arm is built: the setup chain normally borrows the still-signed build, so its
     kernel/DeviceTree/SEP are one version older than the device. Fetching the device's own build lets
-    mk_stockchain.py build a chain with no build skew at all, without a reinstall and without a pwn."""
+    mk_stockchain.py build a chain with no kernel/DeviceTree skew, without a reinstall and without a pwn.
+    Only those two components are swapped: the firmware stays on the signed chain's tree, whose payloads
+    match the borrowed ticket. Setting OSB_IPSW to this tree instead also swaps AOP/StaticTrustCache and
+    chaincheck rejects the result."""
     import precheck, plistlib
     board = (a.board or (load_selected() or {}).get('board') or pick_board(a)).lower()
     build = a.build
@@ -694,8 +697,8 @@ def cmd_parts(a):
     d = precheck.fetch_parts(url, build, board, want)
     say(f"parts in {d}")
     say("build a chain from it with:")
-    say(f'   set OSB_IPSW={d}')
-    say("   python lib\\mk_stockchain.py install    (or mk_chain.py / mk_osbjb.py)")
+    say(f'   set OSB_KERNEL_IPSW={d}')
+    say("   python lib\\mk_stockchain.py install    (kernel/DT from this tree; firmware stays on the signed chain)")
     say("   python lib\\chaincheck.py build\\chain-stock")
 
 def ipsw_products(path):
